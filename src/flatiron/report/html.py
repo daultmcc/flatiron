@@ -322,6 +322,26 @@ def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
     return out
 
 
+def tilt_db_oct(c) -> float:
+    """The baseline's slope, dB per octave: a least-squares line against log
+    frequency over the whole grid drawn (the grid is log-spaced, so every part
+    of it counts the same)."""
+    return float(np.polyfit(np.log2(c.grid), c.baseline, 1)[0])
+
+
+def tilt_text(pf: ProfileFit) -> str | None:
+    """The baseline's tilt relative to the reference, one figure for a shared
+    baseline (the ears' slopes differ only in rounding), else one per ear.
+    None for the match method, which has no baseline."""
+    st = pf.correction.settings
+    if st.method == "match":
+        return None
+    tilts = {e: tilt_db_oct(c) for e, c in pf.correction.ears.items()}
+    if st.shared_baseline or len(tilts) == 1:
+        return f"Tilt: {np.mean(list(tilts.values())):+.2f} dB/oct"
+    return "Tilt: " + " · ".join(f"{EAR_NAMES[e]} {t:+.2f} dB/oct" for e, t in tilts.items())
+
+
 def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> Path:
     corr = pf.correction
     st = corr.settings
@@ -341,6 +361,9 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
     out += [f'<p class="note">{html.escape(n)}</p>' for n in top_notes(pf, speaker, balance=False)]
 
     out.append("<h2>Measured response</h2>")
+    tilt = tilt_text(pf)
+    if tilt:
+        out.append(f'<p class="meta">{html.escape(tilt)}</p>')
     out.append(_columns([
         ear_head(e)
         + _picture(ear_figure(c, c.session_R, "light", st.f_lo, st.f_hi, speaker),
