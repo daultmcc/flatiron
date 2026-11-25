@@ -55,13 +55,13 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
         d = curves[mem.label] - shift
         sd = interp_matrix(f.grid, common) @ f.sd
         col = colors[mem.label]
-        ax.fill_between(common, d - sd, d + sd, color=col, alpha=0.14, linewidth=0)
+        ax.fill_between(common, d - sd, d + sd, color=col, alpha=t["band"], linewidth=0)
         ax.plot(common, d, color=col, linewidth=1.6, linestyle="-" if c.counted[mem.label] else "--", label=mem.label)
     for i, (label, ref) in enumerate(c.references.items()):
         ax.plot(common, ref - shift, color=t["ink2"], linewidth=1.4, linestyle=REF_STYLES[i % len(REF_STYLES)],
                 label=label)
     ax.set_title("Measured response", color=t["ink"], fontsize=10, loc="left")
-    ax.fill_between([], [], [], color=t["muted"], alpha=0.25, linewidth=0, label="±1 SD")
+    ax.fill_between([], [], [], color=t["muted"], alpha=t["band"], linewidth=0, label="±1 SD")
     ax.legend(loc="upper right", fontsize=8, frameon=False, labelcolor=t["ink2"],
               ncol=min(len(members) + len(c.references) + 1, 5))
 
@@ -72,7 +72,7 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
             v, sd = parts[mem.label]
             v = v - lift
             col = colors[mem.label]
-            ax.fill_between(common, v - sd, v + sd, color=col, alpha=0.12, linewidth=0)
+            ax.fill_between(common, v - sd, v + sd, color=col, alpha=t["band"], linewidth=0)
             ax.plot(common, v, color=col, linewidth=1.6, linestyle="-" if c.counted[mem.label] else "--")
         ax.set_title(title, color=t["ink"], fontsize=10, loc="left")
 
@@ -83,6 +83,9 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
         ax.set_yticks([])
         ax.grid(False)
         ax.set_title(title, color=t["ink2"], fontsize=8, loc="left")
+    # Each panel's tick labels go under its strip instead, so the strip stays with it.
+    for ax in (axes[1], axes[3]):
+        ax.tick_params(labelbottom=False)
     axes[-1].set_xlabel("frequency (Hz)", color=t["muted"], fontsize=8)
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=130, facecolor=t["surface"], bbox_inches="tight")

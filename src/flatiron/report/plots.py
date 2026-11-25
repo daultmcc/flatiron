@@ -29,11 +29,13 @@ from flatiron.fit.filters import response  # noqa: E402
 from flatiron.fit.pipeline import EarCorrection  # noqa: E402
 from flatiron.model.grid import interp_matrix  # noqa: E402
 
+# band: the opacity of ±1 SD bands. Most bands are narrow, so they need to be
+# strong enough to show past their own line (ΔE about 18 to 25 against the page).
 THEMES = {
     "light": dict(surface="#fcfcfb", ink="#0b0b0b", ink2="#52514e", muted="#898781", grid="#e1e0d9",
-                  axis="#c3c2b7", s1="#2a78d6", s2="#eb6834", s3="#1baf7a", shade="#e9e8e2"),
+                  axis="#c3c2b7", s1="#2a78d6", s2="#eb6834", s3="#1baf7a", shade="#e9e8e2", band=0.28),
     "dark": dict(surface="#1a1a19", ink="#f0efec", ink2="#c3c2b7", muted="#898781", grid="#2c2c2a",
-                 axis="#383835", s1="#3987e5", s2="#d95926", s3="#199e70", shade="#262624"),
+                 axis="#383835", s1="#3987e5", s2="#d95926", s3="#199e70", shade="#262624", band=0.26),
 }
 TICKS = [1000, 1500, 2000, 3000, 4000, 6000, 8000, 10000, 13000]
 EAR_NAMES = {"L": "Left", "R": "Right"}
@@ -64,7 +66,9 @@ def _style(ax, t, f_lo, f_hi):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(t["axis"])
-    ax.tick_params(colors=t["muted"], labelsize=8, length=0)
+    # Every graph keeps its own tick labels, even under sharex: the axis title is
+    # only on the last, which is often off the bottom of the screen.
+    ax.tick_params(colors=t["muted"], labelsize=8, length=0, labelbottom=True)
     ax.axhline(0, color=t["axis"], linewidth=0.8)
 
 
@@ -92,10 +96,10 @@ def ear_figure(c: EarCorrection, session_R: list[np.ndarray] | None = None, them
 
     ax = axes[0]
     _style(ax, t, g[0], g[-1])
-    ax.fill_between(g, D - c.L_sd, D + c.L_sd, color=t["s1"], alpha=0.18, linewidth=0)
+    ax.fill_between(g, D - c.L_sd, D + c.L_sd, color=t["s1"], alpha=t["band"], linewidth=0)
     ax.plot(g, D, color=t["s1"], linewidth=2)
     if c.baseline_sd is not None:
-        ax.fill_between(g, c.baseline - c.baseline_sd, c.baseline + c.baseline_sd, color=t["s2"], alpha=0.18,
+        ax.fill_between(g, c.baseline - c.baseline_sd, c.baseline + c.baseline_sd, color=t["s2"], alpha=t["band"],
                         linewidth=0)
     ax.plot(g, c.baseline, color=t["s2"], linewidth=2)
     _label_end(ax, xr, D[-1], "measured ±1 SD", t["s1"], t, dy=1.0 if D[-1] >= c.baseline[-1] else -1.0)
@@ -109,7 +113,7 @@ def ear_figure(c: EarCorrection, session_R: list[np.ndarray] | None = None, them
     for f in c.features:
         if f.accepted:
             ax.axvspan(g[f.lo], g[f.hi], color=t["shade"], linewidth=0, zorder=0)
-    ax.fill_between(c.freqs, R_f - sd_f, R_f + sd_f, color=t["s1"], alpha=0.18, linewidth=0)
+    ax.fill_between(c.freqs, R_f - sd_f, R_f + sd_f, color=t["s1"], alpha=t["band"], linewidth=0)
     ax.plot(c.freqs, R_f, color=t["s1"], linewidth=2)
     if speaker:
         ends = [(R_f[-1], "residual ±1 SD", t["s1"])]
@@ -209,7 +213,7 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
         full = broad + x.narrow - shift
         ax.plot(g, broad - shift, color=t["s2"], linewidth=1.6)
         ax.plot(g, full, color=t["s3"], linewidth=1.4, linestyle="--")
-        ax.fill_between(g, m - shift - sd, m - shift + sd, color=t["s1"], alpha=0.18, linewidth=0)
+        ax.fill_between(g, m - shift - sd, m - shift + sd, color=t["s1"], alpha=t["band"], linewidth=0)
         ax.plot(g, m - shift, color=t["s1"], linewidth=2.2)
         what = "broad median" if x.broad_source == "median" else "broad, diffuse at threshold"
         ends = sorted([(m[-1] - shift, "reference ±1 SD", t["s1"]), (broad[-1] - shift, what, t["s2"]),
@@ -225,7 +229,7 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
         ends = [(sh.k[-1], "kept share", t["s1"]), (sh.k_hp[-1], "headphones only", t["s2"])]
         if sh.g is not None:
             lo, hi = np.clip(sh.g - sh.g_sd, 0, 1), np.clip(sh.g + sh.g_sd, 0, 1)
-            ax.fill_between(g, lo, hi, color=t["s3"], alpha=0.15, linewidth=0)
+            ax.fill_between(g, lo, hi, color=t["s3"], alpha=t["band"], linewidth=0)
             ax.plot(g, np.clip(sh.g, 0, 1), color=t["s3"], linewidth=1.4, linestyle="--")
             ends.append((float(np.clip(sh.g[-1], 0, 1)), "speaker gain ±1 SD", t["s3"]))
         ax.plot(g, sh.k_hp, color=t["s2"], linewidth=1.6)
@@ -269,7 +273,7 @@ def threshold_figure(view, ear: str, theme: str = "light") -> bytes:
     if view.joint is not None:
         lines.append((view.joint[ear], "joint ±1 SD", t["s1"], 2.2))
     for c, _, col, lw in lines:
-        ax.fill_between(g, c.values - c.sd, c.values + c.sd, color=col, alpha=0.15, linewidth=0)
+        ax.fill_between(g, c.values - c.sd, c.values + c.sd, color=col, alpha=t["band"], linewidth=0)
         ax.plot(g, c.values, color=col, linewidth=lw)
     ends = sorted((c.values[-1], text, col) for c, text, col, _ in lines)
     span = max(max(np.ptp(c.values) for c, *_ in lines), 4)
@@ -291,7 +295,7 @@ def gap_figure(view, theme: str = "light") -> bytes:
     gp = view.gap
     m, sd = gp.curve(g), gp.curve_sd(g)
     shift = m.mean()
-    ax.fill_between(g, m - shift - sd, m - shift + sd, color=t["s1"], alpha=0.18, linewidth=0)
+    ax.fill_between(g, m - shift - sd, m - shift + sd, color=t["s1"], alpha=t["band"], linewidth=0)
     ax.plot(g, m - shift, color=t["s1"], linewidth=2)
     ends = [(m[-1] - shift, "listener ±1 SD", t["s1"])]
     if view.slug in gp.profiles:
