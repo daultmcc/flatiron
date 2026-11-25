@@ -230,6 +230,10 @@ def test_a_broad_difference_shows_in_the_broad_strip_only():
     c = compare_ear("L", [_member(broad, "a"), _member(np.zeros(G.size), "b"), _member(np.zeros(G.size), "c")])
     i = np.argmin(np.abs(c.grid - 3000))
     assert c.differ_broad[i] and not c.differ_narrow[i]
+    # The broad parts carry it, aligned like the curves; the narrow parts don't.
+    gap = c.broad["a"][0] - c.broad["b"][0]
+    assert gap[i] > 3.5 and abs(c.narrow["a"][0][i]) < 1.0
+    assert np.allclose(c.broad["b"][0], c.broad["c"][0]) and np.all(c.broad["a"][1] >= 0)
 
 
 def test_the_broad_strip_marks_the_largest_tonal_differences_only():
@@ -725,7 +729,7 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     assert "Spread between profiles" in out and "Narrow feature disagreements:" in out and "Right ear" not in out
     page = (tmp_path / "flatiron" / "cache" / "comparison.html").read_text()
     assert page.count("<picture>") == 1 and "Left ear" in page and "All features" not in page
-    assert "aligned curves, narrow parts" in page and not opened  # -H: written, not opened
+    assert "aligned curves, broad and narrow parts" in page and not opened  # -H: written, not opened
     assert main(["compare", "One", "Two", "--broad-spread", "-1"]) == 1
     assert main(["compare", "One", "Two", "--broad-spread", "2"]) == 0
     assert len(opened) == 1

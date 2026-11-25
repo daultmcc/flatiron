@@ -34,12 +34,12 @@ def compare(members: list[Member], ears, counted_kinds, broad_spread_db: float |
 def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
     """The raw curves, with no reference subtracted (as with -r none): the profiles are
     compared to each other, not to a reference, which is only drawn beside them (`-r`).
-    Then their narrow parts, overlaid, and where the broad and the narrow parts differ."""
+    Then their broad parts, overlaid, with where they differ, and the same for the narrow parts."""
     t = THEMES[theme]
     colors = dict(zip([m.label for m in members], SERIES[theme]))
     common = c.grid
-    fig, axes = plt.subplots(4, 1, figsize=(8.6, 9.0), sharex=True, facecolor=t["surface"],
-                             gridspec_kw={"hspace": 0.32, "height_ratios": [8, 6, 0.5, 0.5]})
+    fig, axes = plt.subplots(5, 1, figsize=(8.6, 12.6), sharex=True, facecolor=t["surface"],
+                             gridspec_kw={"hspace": 0.32, "height_ratios": [8, 6, 0.5, 6, 0.5]})
     for ax in axes:
         _style(ax, t, common[0], common[-1])
 
@@ -65,17 +65,19 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
     ax.legend(loc="upper right", fontsize=8, frameon=False, labelcolor=t["ink2"],
               ncol=min(len(members) + len(c.references) + 1, 5))
 
-    ax = axes[1]
-    ax.set_ylabel("dB", color=t["muted"], fontsize=8)
-    for mem in members:
-        n, sd = c.narrow[mem.label]
-        col = colors[mem.label]
-        ax.fill_between(common, n - sd, n + sd, color=col, alpha=0.12, linewidth=0)
-        ax.plot(common, n, color=col, linewidth=1.6, linestyle="-" if c.counted[mem.label] else "--")
-    ax.set_title("Narrow parts", color=t["ink"], fontsize=10, loc="left")
+    # The broad parts at the same level as the curves above (same offsets and shift).
+    for ax, parts, title, lift in ((axes[1], c.broad, "Broad parts", shift), (axes[3], c.narrow, "Narrow parts", 0.0)):
+        ax.set_ylabel("dB", color=t["muted"], fontsize=8)
+        for mem in members:
+            v, sd = parts[mem.label]
+            v = v - lift
+            col = colors[mem.label]
+            ax.fill_between(common, v - sd, v + sd, color=col, alpha=0.12, linewidth=0)
+            ax.plot(common, v, color=col, linewidth=1.6, linestyle="-" if c.counted[mem.label] else "--")
+        ax.set_title(title, color=t["ink"], fontsize=10, loc="left")
 
     for ax, where, title in ((axes[2], c.differ_broad, f"Broad tonal disagreements (> {c.broad_spread_db:g} dB)"),
-                             (axes[3], c.differ_narrow, f"Narrow feature disagreements (p < {HETEROGENEITY_P:g})")):
+                             (axes[4], c.differ_narrow, f"Narrow feature disagreements (p < {HETEROGENEITY_P:g})")):
         ax.fill_between(common, 0, 1, where=where, color=t["muted"], linewidth=0, step="mid")
         ax.set_ylim(0, 1)
         ax.set_yticks([])
@@ -141,8 +143,8 @@ def write_comparison(path: Path, comparisons: dict[str, EarComparison], members:
         dark = _png(ear_figure(c, members, "dark"))
         cols.append(f"<h2>{EAR_NAMES.get(e, e)} ear</h2>"
                     f'<div class="card"><picture><source srcset="{dark}" media="(prefers-color-scheme: dark)">'
-                    f'<img src="{light}" alt="{EAR_NAMES.get(e, e)} ear: aligned curves, narrow parts and where they '
-                    'differ"></picture></div>'
+                    f'<img src="{light}" alt="{EAR_NAMES.get(e, e)} ear: aligned curves, broad and narrow parts and '
+                    'where they differ"></picture></div>'
                     f'<p class="meta">{_spread(c)}</p>')
     out.append(_columns(cols))
     doc = ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'

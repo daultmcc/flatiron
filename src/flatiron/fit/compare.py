@@ -1,5 +1,5 @@
 """Comparing profiles (DESIGN.md, "Comparing profiles"): their raw curves and their
-narrow parts against each other, and where they differ most. No reference is
+broad and narrow parts against each other, and where they differ most. No reference is
 subtracted and no consensus is formed: what a consensus reference keeps depends
 on a profile's settings, so `report` shows it instead. References can be drawn
 beside the curves (`compare -r`), aligned with them.
@@ -46,6 +46,8 @@ class EarComparison:
     # References drawn beside the curves: label -> values on the common grid, at
     # the level of the counted profiles' aligned median (the curves' offsets taken off).
     references: dict[str, np.ndarray] = field(default_factory=dict)
+    # Each profile's broad part, aligned (its offset taken off), and its SD, on the common grid.
+    broad: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
 
     @property
     def n_counted(self) -> int:
@@ -103,17 +105,20 @@ def compare_ear(ear: str, members: list[Member], counted_kinds=KINDS_VOTING,
     sources = [src[m.label] for m in counted]
     common = common_grid([s.grid for s in sources])
     offsets = align(sources, [src[m.label] for m in members if m.label not in names], common)
-    narrow, parts = {}, {}
+    def on_common(part):
+        A = interp_matrix(part.grid, common)
+        return A @ part.R, np.sqrt(np.clip(np.einsum("ij,jk,ik->i", A, part.cov, A), 0, None))
+
+    narrow, broad_parts, parts = {}, {}, {}
     for m in members:
         _, b, n = split_parts(src[m.label])
         parts[m.label] = (b, n)
-        A = interp_matrix(n.grid, common)
-        narrow[m.label] = (A @ n.R, np.sqrt(np.clip(np.einsum("ij,jk,ik->i", A, n.cov, A), 0, None)))
+        narrow[m.label] = on_common(n)
+        bv, bsd = on_common(b)
+        broad_parts[m.label] = (bv - offsets[m.label], bsd)
     aligned = [replace(s, R=s.R - offsets[s.label]) for s in sources]
     broad_spread_db = BROAD_SPREAD_DB if broad_spread_db is None else broad_spread_db
-    broad = np.array([interp_matrix(parts[s.label][0].grid, common) @ parts[s.label][0].R - offsets[s.label]
-                      for s in sources])
-    spread = np.ptp(broad, axis=0)
+    spread = np.ptp([broad_parts[s.label][0] for s in sources], axis=0)
     _, p_narrow = heterogeneity([parts[s.label][1] for s in sources], common)
     refs = {}
     if references:
@@ -124,7 +129,7 @@ def compare_ear(ear: str, members: list[Member], counted_kinds=KINDS_VOTING,
             refs[label] = v - weighted_median(v - med, w)
     return EarComparison(ear, common, estimate_tau_hp(aligned, common), offsets, narrow,
                          {m.label: m.label in names for m in members}, spread > broad_spread_db,
-                         p_narrow < HETEROGENEITY_P, spread, broad_spread_db, fallback, refs)
+                         p_narrow < HETEROGENEITY_P, spread, broad_spread_db, fallback, refs, broad_parts)
 
 
 def spans(grid: np.ndarray, mask: np.ndarray) -> list[tuple[float, float]]:

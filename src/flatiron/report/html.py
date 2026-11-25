@@ -338,8 +338,8 @@ def tilt_text(pf: ProfileFit) -> str | None:
         return None
     tilts = {e: tilt_db_oct(c) for e, c in pf.correction.ears.items()}
     if st.shared_baseline or len(tilts) == 1:
-        return f"Tilt: {np.mean(list(tilts.values())):+.2f} dB/oct"
-    return "Tilt: " + " · ".join(f"{EAR_NAMES[e]} {t:+.2f} dB/oct" for e, t in tilts.items())
+        return f"Tilt relative to reference: {np.mean(list(tilts.values())):+.2f} dB/oct"
+    return "Tilt relative to reference: " + " · ".join(f"{EAR_NAMES[e]} {t:+.2f} dB/oct" for e, t in tilts.items())
 
 
 def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> Path:
