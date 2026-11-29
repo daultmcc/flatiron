@@ -854,36 +854,9 @@ CONSENSUS_FIELDS = ("consensus_prior", "consensus_coupling_db", "speaker_window_
 SPEAKER_FIELDS = ("speaker_window_oct", "speaker_colour_db", "consensus_gain_sd")
 
 FIT_OPTIONS = [
-    (("-w", "--width"), "max_width_oct", dict(type=float, help="max feature width W in octaves (1/3 to 2)")),
     (("-r", "--reference"), "reference",
      dict(help="diffuse (default: diffuse field), free (frontal free field), none, a CSV of freq_hz,db, consensus:A,B,C for the loudness contours of those "
                "profiles (this one only if listed), or speaker:A[,B] for those speaker profiles' contours")),
-    (("--consensus-prior",), "consensus_prior",
-     dict(type=float, help="with a consensus reference: scale on the prior SD of your own narrow structure (0.5 dB "
-                           "below 3 kHz rising to 3 dB above 6 kHz), 0 to 10. Larger keeps more of what the "
-                           "headphones share in the reference; 0 keeps none of it")),
-    (("--coupling",), "consensus_coupling_db",
-     dict(type=float, help="with a consensus reference: SD of narrow structure every headphone's cup adds, which "
-                           "headphones alone can't tell from yours (dB, 0 to 6). Larger keeps less of what they share")),
-    (("--speaker-window",), "speaker_window_oct",
-     dict(type=float, help="with speakers in the consensus: width (FWHM, octaves, 0.1 to 1) over which a speaker's "
-                           "narrow structure is compared with the headphones'")),
-    (("--speaker-colouration",), "speaker_colour_db",
-     dict(type=_auto_float, metavar="DB|auto",
-          help="with speakers in the consensus, or a speaker reference: SD of a speaker's own narrow colouration "
-               "(dB, 0 to 6). auto (the default): estimated from two or more speakers, else 1 dB"), AUTO),
-    (("--gain-sd",), "consensus_gain_sd",
-     dict(type=_auto_float, metavar="SD|auto",
-          help="with speakers in the consensus: how far the headphones-only share may be off, as an SD (0.05 to 2). "
-               "auto (the default): estimated from the speakers"), AUTO),
-    (("--balance",), "balance",
-     dict(type=float, help="strength of the prior that the ears are alike, as a multiple of the default SDs "
-                           "(1.5 dB below 5 kHz, 3 above 8 kHz): larger is looser; 0: each ear on its own")),
-    (("--cross-ear-fit",), "cross_ear_fit",
-     dict(action=argparse.BooleanOptionalAction,
-          help="use cross-ear trials, centring and threshold sessions in fitting the two ears together "
-               "(default on): they shape the left-right difference, with your own cross-ear bias "
-               "estimated across your profiles")),
     (("--threshold-fit",), "threshold_fit",
      dict(action=argparse.BooleanOptionalAction,
           help="use threshold sessions in the fit, through your loudness-threshold gap (fitted across your "
@@ -893,35 +866,27 @@ FIT_OPTIONS = [
           help="a consensus or speaker reference's broad shape: measured (default), its profiles' own; or the "
                "diffuse or free reference's (anchored at threshold with --threshold-fit, else at --phon)")),
     (("--phon",), "phon", dict(type=float, help="listening level assumed by the reference")),
+    (("-w", "--width"), "max_width_oct", dict(type=float, help="max feature width W in octaves (1/3 to 2)")),
     (("-k", "--k-narrow"), "k", dict(type=float, help="significance for narrow features (SDs)")),
-    (("--k-broad",), "k_broad", dict(type=float, help="significance for broad features (SDs)")),
-    (("--soft-margin",), "soft_width",
-     dict(type=float, help="partly correct features within this many SDs of the significance threshold "
-                           "(0 to 2; 0: all or nothing)")),
     (("--broad-strength",), "broad_strength",
      dict(type=float, help="how much of each broad feature to correct toward the fixed target, 0 to 100%%. "
                            "0 (the default): correct narrow features only and keep the original broad shape, "
                            "leaving broad tonal changes to you"), PERCENT),
-    (("-b", "--bands"), "bands", dict(type=int, help="correction bands per channel (max 128; LSP and EasyEffects hold 32)")),
-    (("--fit-tolerance",), "fit_tol_db",
-     dict(type=float, help="how close the filters must come to the target, in dB (0.1 to 6)")),
-    (("--max-boost-narrow",), "max_boost_narrow_db", dict(type=float, help="max boost for narrow features (dB)")),
-    (("--max-boost-broad",), "max_boost_broad_db", dict(type=float, help="max boost for broad features (dB)")),
-    (("--max-cut",), "max_cut_db", dict(type=float, help="max cut (dB)")),
-    (("--min-corrected",), "f_lo",
-     dict(type=_hz, help="lowest frequency corrected (Hz, or kHz with a k: 1k); never below --min-measured"), KHZ),
-    (("--max-corrected",), "f_hi",
-     dict(type=_hz, help="highest frequency corrected (Hz, or kHz with a k: 13k); never above --max-measured"),
-     KHZ),
-    (("--seating",), "consistency",
-     dict(action=argparse.BooleanOptionalAction,
-          help="correct each feature to its median seating's level, and drop it if most seatings show little of it")),
+    (("--k-broad",), "k_broad", dict(type=float, help="significance for broad features (SDs)")),
     (("--method",), "method",
      dict(choices=("features", "smooth", "match"),
           help="features (default): correct the significant features found against the baseline; "
                "smooth (experimental): the baseline is the relative contour smoothed over --smooth-width, and every "
                "residual is corrected, with no feature detection (more correction, noise included); "
                "match (experimental): correct the whole relative contour toward the reference, tonality included")),
+    (("--smooth-width",), "smooth_oct",
+     dict(type=float, help="smoothing width (FWHM) in octaves for --method smooth, 1/8 to 1")),
+    (("--soft-margin",), "soft_width",
+     dict(type=float, help="partly correct features within this many SDs of the significance threshold "
+                           "(0 to 2; 0: all or nothing)")),
+    (("--seating",), "consistency",
+     dict(action=argparse.BooleanOptionalAction,
+          help="correct each feature to its median seating's level, and drop it if most seatings show little of it")),
     (("--baseline",), "baseline",
      dict(choices=("robust", "joint"),
           help="joint (default): the posterior mean of the tonality under a model of tonality plus features, which "
@@ -932,11 +897,60 @@ FIT_OPTIONS = [
           help="one baseline for both ears, each with its own level (default): their broad shape is taken to be the "
                "same. --no-shared-baseline: each ear its own, which also takes up broad differences between the "
                "ears (with --method features)")),
-    (("--smooth-width",), "smooth_oct",
-     dict(type=float, help="smoothing width (FWHM) in octaves for --method smooth, 1/8 to 1")),
+    (("--max-corrected",), "f_hi",
+     dict(type=_hz, help="highest frequency corrected (Hz, or kHz with a k: 13k); never above --max-measured"),
+     KHZ),
+    (("--min-corrected",), "f_lo",
+     dict(type=_hz, help="lowest frequency corrected (Hz, or kHz with a k: 1k); never below --min-measured"), KHZ),
+    (("--balance",), "balance",
+     dict(type=float, help="strength of the prior that the ears are alike, as a multiple of the default SDs "
+                           "(1.5 dB below 5 kHz, 3 above 8 kHz): larger is looser; 0: each ear on its own")),
+    (("--cross-ear-fit",), "cross_ear_fit",
+     dict(action=argparse.BooleanOptionalAction,
+          help="use cross-ear trials, centring and threshold sessions in fitting the two ears together "
+               "(default on): they shape the left-right difference, with your own cross-ear bias "
+               "estimated across your profiles")),
+    (("-b", "--bands"), "bands", dict(type=int, help="correction bands per channel (max 128; LSP and EasyEffects hold 32)")),
+    (("--fit-tolerance",), "fit_tol_db",
+     dict(type=float, help="how close the filters must come to the target, in dB (0.1 to 6)")),
+    (("--max-boost-narrow",), "max_boost_narrow_db", dict(type=float, help="max boost for narrow features (dB)")),
+    (("--max-boost-broad",), "max_boost_broad_db", dict(type=float, help="max boost for broad features (dB)")),
+    (("--max-cut",), "max_cut_db", dict(type=float, help="max cut (dB)")),
+    (("--consensus-prior",), "consensus_prior",
+     dict(type=float, help="with a consensus reference: scale on the prior SD of your own narrow structure (0.5 dB "
+                           "below 3 kHz rising to 3 dB above 6 kHz), 0 to 10. Larger keeps more of what the "
+                           "headphones share in the reference; 0 keeps none of it")),
+    (("--coupling",), "consensus_coupling_db",
+     dict(type=float, help="with a consensus reference: SD of narrow structure every headphone's cup adds, which "
+                           "headphones alone can't tell from yours (dB, 0 to 6). Larger keeps less of what they share")),
+    (("--speaker-colouration",), "speaker_colour_db",
+     dict(type=_auto_float, metavar="DB|auto",
+          help="with speakers in the consensus, or a speaker reference: SD of a speaker's own narrow colouration "
+               "(dB, 0 to 6). auto (the default): estimated from two or more speakers, else 1 dB"), AUTO),
+    (("--speaker-window",), "speaker_window_oct",
+     dict(type=float, help="with speakers in the consensus: width (FWHM, octaves, 0.1 to 1) over which a speaker's "
+                           "narrow structure is compared with the headphones'")),
+    (("--gain-sd",), "consensus_gain_sd",
+     dict(type=_auto_float, metavar="SD|auto",
+          help="with speakers in the consensus: how far the headphones-only share may be off, as an SD (0.05 to 2). "
+               "auto (the default): estimated from the speakers"), AUTO),
 ]
 # The measured range: a profile setting `config` changes (each end overrides the
 # listener's default), but not a fit setting: it decides where trials go.
+# config -h in groups, most-used first; within each, in this order. The listing
+# that `config` prints follows FIT_OPTIONS, which is in the same order.
+CONFIG_GROUPS = (
+    ("reference", ("reference", "threshold_fit", "reference_broad", "phon")),
+    ("features and correction", ("max_width_oct", "k", "broad_strength", "k_broad", "method", "smooth_oct",
+                                 "soft_width", "consistency", "baseline", "shared_baseline")),
+    ("frequency ranges", ("default_max_measured", "default_min_measured", "max_measured", "min_measured",
+                          "f_hi", "f_lo")),
+    ("managing settings", ("reset", "checkpoint", "sessions")),
+    ("perceptual model", ("balance", "cross_ear_fit")),
+    ("filters", ("bands", "fit_tol_db", "max_boost_narrow_db", "max_boost_broad_db", "max_cut_db")),
+    ("consensus and speaker reference tuning", ("consensus_prior", "consensus_coupling_db", "speaker_colour_db",
+                                                "speaker_window_oct", "consensus_gain_sd")),
+)
 MEASURED_OPTIONS = (("min-measured", "min_measured", "lo"), ("max-measured", "max_measured", "hi"))
 # The listener's own settings (`config LISTENER`): names disjoint from a profile's.
 LISTENER_OPTIONS = (("default-min-measured", "default_min_measured", "lo"),
@@ -1443,7 +1457,10 @@ def _config_profile(args, reset):
                   "   (unused without a speaker in the consensus)" if f in SPEAKER_FIELDS
                   and not _consensus_speakers(st, prof.dir.parent.parent)
                   and not (f == "speaker_colour_db" and st.speakers) else
-                  "   (unused with --threshold-fit)" if f == "phon" and st.threshold_fit and st.reference in ANCHORED
+                  "   (unused with --threshold-fit)" if f == "phon" and st.threshold_fit
+                  and (st.reference in ANCHORED or st.listed and st.reference_broad in ANCHORED) else
+                  "   (unused with this reference)" if f == "phon"
+                  and not (st.reference in ANCHORED or st.listed and st.reference_broad in ANCHORED)
                   else "   (unused without a consensus or speaker reference)" if f == "reference_broad"
                   and not st.listed
                   else "")
@@ -2065,32 +2082,47 @@ def main(argv=None):
                                       "checkpoint a profile's filters")
     profile_arg(s, help="profile name (LISTENER/PROFILE when there are several listeners; default: the only "
                           "profile), or, for the listener settings, a listener (default: the only one)")
+    adders = {}
     for flags, f, kw, *_ in FIT_OPTIONS:
         if not ({"metavar", "choices", "action"} & set(kw)):
             kw = dict(kw, metavar=_option_name(flags).upper().replace("-", "_"))
-        s.add_argument(*flags, dest=f, default=None, **kw)
-    s.add_argument("--sessions", metavar="ID|PROFILE[,...]",
-                   help="what the fits use: session ids, and profile names for all of a profile's sessions "
-                        "(new ones included). Another profile pools its trials in: the same headphones measured "
-                        "with another tone type, say. Default: all of this profile's")
-    s.add_argument("--reset", metavar="SETTING[,SETTING]|all",
-                   help="back to the default: the named settings (e.g. width,broad-strength), sessions, checkpoint, "
-                        "or all (every setting and the sessions, not the checkpoint). Not with other changes")
-    s.add_argument("--checkpoint", action="store_true",
-                   help="keep the current filters fixed from now on; later fits only add filters "
-                        "(e.g. before a verify session)")
-    s.add_argument("--min-measured", dest="min_measured", type=_hz, metavar="HZ",
-                   help="this profile's lowest trial frequency (Hz, or kHz with a k), in place of the listener's "
-                        "default. Earlier trials outside the range still count; the correction range follows it "
-                        "unless it's set itself")
-    s.add_argument("--max-measured", dest="max_measured", type=_hz, metavar="HZ",
-                   help="this profile's highest trial frequency, in place of the listener's default")
-    s.add_argument("--default-min-measured", dest="default_min_measured", type=_hz, metavar="HZ",
-                   help="listener setting (give a listener, or none for the only one): the lowest trial frequency "
-                        "for all their profiles (default 850)")
-    s.add_argument("--default-max-measured", dest="default_max_measured", type=_hz, metavar="HZ",
-                   help="listener setting: the highest trial frequency for all their profiles (default 15k); "
-                        "lower it if the top of the range is hard to hear")
+        adders[f] = lambda g, flags=flags, f=f, kw=kw: g.add_argument(*flags, dest=f, default=None, **kw)
+    adders.update(
+        sessions=lambda g: g.add_argument(
+            "--sessions", metavar="ID|PROFILE[,...]",
+            help="what the fits use: session ids, and profile names for all of a profile's sessions (new ones "
+                 "included). Another profile pools its trials in: the same headphones measured with another tone "
+                 "type, say. Default: all of this profile's"),
+        reset=lambda g: g.add_argument(
+            "--reset", metavar="SETTING[,SETTING]|all",
+            help="back to the default: the named settings (e.g. width,broad-strength), sessions, checkpoint, or all "
+                 "(every setting and the sessions, not the checkpoint). Not with other changes"),
+        checkpoint=lambda g: g.add_argument(
+            "--checkpoint", action="store_true",
+            help="keep the current filters fixed from now on; later fits only add filters (e.g. before a verify "
+                 "session)"),
+        min_measured=lambda g: g.add_argument(
+            "--min-measured", dest="min_measured", type=_hz, metavar="HZ",
+            help="this profile's lowest trial frequency, in place of the listener's default. "
+                 "Earlier trials outside the range still count; the correction range follows it unless it's set "
+                 "itself"),
+        max_measured=lambda g: g.add_argument(
+            "--max-measured", dest="max_measured", type=_hz, metavar="HZ",
+            help="this profile's highest trial frequency (Hz, or kHz with a k), in place of the listener's default"),
+        default_min_measured=lambda g: g.add_argument(
+            "--default-min-measured", dest="default_min_measured", type=_hz, metavar="HZ",
+            help="listener setting: the lowest trial frequency for all their profiles (default 850)"),
+        default_max_measured=lambda g: g.add_argument(
+            "--default-max-measured", dest="default_max_measured", type=_hz, metavar="HZ",
+            help="listener setting (give a listener, or none for the only one): the highest trial frequency for "
+                 "all their profiles (default 15k); lower it if the top of the range is hard to hear"),
+    )
+    grouped = [f for _, fs in CONFIG_GROUPS for f in fs]
+    assert sorted(grouped) == sorted(adders), set(grouped) ^ set(adders)  # every option in one group
+    for title, fs in CONFIG_GROUPS:
+        g = s.add_argument_group(title)
+        for f in fs:
+            adders[f](g)
     s.set_defaults(func=cmd_config)
 
     s = sub.add_parser("report", help="the current fit: filters and features, and the HTML report with figures")
