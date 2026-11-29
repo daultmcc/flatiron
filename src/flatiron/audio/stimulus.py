@@ -1,4 +1,4 @@
-"""Narrowband stimulus synthesis (DESIGN.md, "Stimuli").
+"""Narrowband stimulus synthesis (DESIGN.md, "Tones").
 
 Every stimulus is returned at unit RMS (0 dBFS RMS); levels are applied later
 in dB relative to that.
