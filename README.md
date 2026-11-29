@@ -10,8 +10,7 @@ meaning the results are often lackluster, especially in the treble. In contrast,
 estimates the behavior of your exact headphones on your exact head through a series of
 perceived loudness trials.
 
-Of course, this approach has its own drawbacks. See the [Theory](#theory) section or
-[the full design doc](DESIGN.md) for more information.
+Of course, this approach has its own drawbacks. See [How it works](#how-it-works) for more information.
 
 ## Installation
 
@@ -39,7 +38,7 @@ flatiron profiles new HD600
 flatiron measure HD600
 flatiron measure --threshold HD600
 
-# view a report of the measured response
+# view a report of the measured loudness contour
 flatiron report HD600
 
 # generate a corrective EQ preset
@@ -69,49 +68,49 @@ Running either command bare prints a list, and each has `new`, `rename`, and `de
 
 `flatiron measure <PROFILE>` begins a measurement run for the specified profile. Measurements are
 divided into _sessions_ of fixed length, each of which contains a
-number of _trials_. During each trial, bursts of auditory stimulus will be played after which
+number of _trials_. During each trial, bursts of tone will be played after which
 you'll be prompted for some kind of input, depending on the type of measurement chosen.
-In all cases, the stimulus can be replayed any number of times with spacebar before answering.
+In all cases, the tones can be replayed any number of times with spacebar before answering.
 An active session can be quit at any time with "Q" or "Esc" and your responses up to that point
 will still be saved.
 
-The default measurement type is the relative loudness test. Two tones will be played at different frequencies and
+The default measurement type is the comparison test. Two tones will be played at different frequencies and
 volumes and you'll be asked to select the one that sounds louder. This is the primary method used
-to calculate the inferred frequency response, and is the only measurement type that is strictly
+to calculate the inferred loudness contour, and is the only measurement type that is strictly
 necessary to generate a corrective EQ preset for a profile.
 
 The other primary type is the threshold test, which is selected with `--threshold`.
 In this case, only a single, very quiet tone will be played, and you'll be asked to
 select which of the two time intervals it occurred in. If you don't think you can hear any tone at all,
-you can skip with "N". This test has less resolution than the loudness test but it is better for fixing
-the broadband shape of the response, which makes comparisons to standardized references contours more
+you can skip with "N". This test has less resolution than the comparison test but is better for fixing
+the broadband shape of the loudness contour, which makes comparisons to standardized reference contours more
 reliable. This test is best done in a quiet environment.
 
 The final measurement type is the centering test, selected with `--centre`. A single stereo
-burst will be played and you'll be asked which side of the center line of your heard you perceived
+burst will be played and you'll be asked which side of the center line of your head you perceived
 it as coming from. This can identify net channel imbalances in your headphones, which the other two
 test types are insensitive to, but Flatiron currently makes no attempt to correct such imbalances even if
 identified.
 
-For all three test types, multiple stimulus types are available, which can be chosen with the `--stimulus` flag:
+For all three test types, multiple tone types are available, which can be chosen with the `--tone` flag:
 band-limited noise (`noise`), a warble tone (`warble`), and a pure sine
-wave (`tone`). The default is 12th-octave noise (`noise:12`), except for the centering test which
+wave (`pure`). The default is 12th-octave noise (`noise:12`), except for the centering test which
 uses full-octave noise (`noise:1`).
 
 If the `--sweep` flag is present, before the sessions a tone sweep will be played. You can mark
 regions where you hear a rise or fall in the volume and this will be used to narrow in on
 frequency regions of interest during the trials.
 
-300-400 loudness trials is enough for a basic measurement and 1000 should give reasonably accurate
+300-400 comparison trials is enough for a basic measurement and 1000 should give reasonably accurate
 results. Individual trials should go quickly; the fit assumes an element of error and randomness in
-your respones, so it isn't necessary to overthink your responses. 
+your responses, so it isn't necessary to overthink your responses. 
 
 ### Reports
 
-`flatiron report <PROFILE>` opens an HTML page showing the measured frequency response, planned
-corrections, and more. `flatiron compare <PROFILE1> <PROFILE2> ...` shows the responses for multiple
+`flatiron report <PROFILE>` opens an HTML page showing the measured loudness contour, planned
+corrections, and more. `flatiron compare <PROFILE1> <PROFILE2> ...` shows the loudness contours of multiple
 profiles overlaid. `compare -r diffuse,free` (or a CSV file of `freq_hz,db` rows) draws reference
-curves alongside them, and `compare --threshold-fit` compares the threshold-pinned curves instead,
+contours alongside them, and `compare --threshold-fit` compares the threshold-referred contours instead,
 with any `diffuse` or `free` reference drawn at threshold. The `--no-html/-H` flag on either command
 suppresses the detailed report and prints only the simplified summary to the command line.
 
@@ -121,7 +120,8 @@ There are many options that can be configured to control the statistical model a
 scheme used. These can be set using `flatiron config <TARGET> --<OPTION1> <VALUE1> --<OPTION2> <VALUE2> ...`.
 `--reset <OPTION1>,<OPTION2>,...` resets the specified options to their default values, and
 `--reset all` resets all options. For most options, `<TARGET>` is a profile, but a handful
-of options are associated to listeners instead. `flatiron config -h` prints a full list of options.
+of options are associated to listeners instead. Some of the most important options and what they control
+are described in [How it works](#how-it-works). `flatiron config -h` prints a full list, with detailed descriptions available in [the design doc](DESIGN.md).
 
 ### Exporting presets
 
@@ -130,18 +130,13 @@ the specified profile. The currently supported formats are `apo` (for Equalizer 
 `easyeffects` (for EasyEffects and Equaliser), `lsp` (for the LSP Parametric Equalizer plugin),
 `pipewire` (a configuration file for a filter chain that can be dropped into `pipewire.conf.d`),
 and `tincan` (for [TinCan](https://github.com/daultmcc/tincan)). For `tincan`, `-o` can be left
-out, in which case the preset goes straight into TinCan's preset folder, and a running TinCan picks
-it up automatically. The preset is named after the profile and the date and time of the export.
-
-If TinCan is running when you start a session, Flatiron reads the EQ it's applying, tells you
-before the session starts, and accounts for it at every burst, so a forgotten preset doesn't
-skew the results. (Putting TinCan in pass-through for measuring is still the cleaner option.)
+out, in which case the preset is exported directly to TinCan's preset folder.
 
 ### Validation
 
-There are a few commands that let you verify the accuracy of a current fitted response.
+There are a few commands that let you verify the accuracy of a current fitted contour.
 `flatiron tone` is a tone generator that lets you manually sweep the frequency (in either
-or both ears, with any stimulus type) to look for resonances. This can be useful in its own
+or both ears, with any tone type) to look for resonances. This can be useful in its own
 right for manual EQ, but if you provide a profile you can also toggle the corrections on and
 off to see the effect they have. `flatiron verify` runs trials similar to `measure` but with the
 correction applied, and `flatiron audition` lets you toggle the corrections while playing a
@@ -150,77 +145,48 @@ provided audio clip (WAV, FLAC or MP3), with +/− adjusting its volume (remembe
 
 ### Speakers
 
-The same loudness judgement trial methodology can be used with speakers, to further refine a
-personalized target curve. A speaker preset can be created with `flatiron profiles new --kind
+The same loudness judgement trial methodology can be used with speakers to further refine a
+personalized reference contour. A speaker profile can be created with `flatiron profiles new --kind
 speaker --channel <L|R>`. The behavior of `measure` for speaker profiles is slightly different,
 with shorter sessions ("blocks") that ask you to plug a specific ear with an ear plug and change the position
-of your head between each. Only the loudness test type is currently supported for speakers.
+of your head between each. Only the comparison test type is currently supported for speakers.
 
-## Theory
+## How it works
 
-What is a "neutral" sound signature? For speakers the answer is (relatively) simple: a flat
-frequency response. Headphones are more complicated, however, because sound arriving at your
-ear from headphone drivers less than an inch away is not the same as sound arriving from an object
-in your environment. To sound truly natural and "neutral", a headphone's frequency response
-needs to take these differences into account.
+The perceived frequency response of a headphone is the product of the intrinsic frequency response of the
+driver and the combined acoustics of the headphone cup and your ears. A "neutral" headphone is
+one in which this perceived response closely matches the natural frequency response of
+your ears alone for far-field, environmental sounds, which is sometimes called your head-related transfer
+function or HRTF. Understood
+in this way, neutrality isn't an intrinsic property of headphones alone; a headphone may sound neutral
+to one listener and not to another, not because of any subjective preference but because of physiological
+differences. Flatiron tries to measure the perceived frequency response of a headphone on your head
+specifically through the perception-based tests outlined above so that major discrepancies from your
+HRTF can be identified and corrected with EQ. These subjective tests are much
+less precise than measurements on a standardized test rig, but nevertheless may still be more reliable
+in the treble where resonances of the ear canal and inner ear become relevant and anatomical variance
+is large.
 
-This idea can be stated in terms of head-related transfer functions (HRTFs) and headphone-to-ear
-transfer functions (HpTFs). Your HRTF is the frequency-dependent volume modulation experienced
-by sound arriving at your eardrum from a distant source (due to the geometry of your pinna and ear canal), and an
-HpTF is the same thing for sound arriving from the driver of a specific headphone (due to the
-geometry of your ear _and_ the geometry of the headphone, which can interact to produce
-unnatural resonances). A headphone will then sound neutral _to you_ when the intrinsic frequency
-response of its driver _plus_ its HpTF on your head (the combination of which we have been referring to
-as simply "the frequency response of the headphone") matches your HRTF. Since, as repeatedly stressed
-thus far, both HRTFs and HpTFs vary from person to person, this makes for a hard problem for
-audio engineers! It's impossible to design a headphone which achieves this goal for everyone, so
-some individualized EQ will generally be required. Generating such individualized presets is the
-goal of Flatiron.
+The broad pipeline is as follows:
+1. A perceived _loudness contour_ is calculated from your responses during measurement trials.
+2. A _reference_ contour representing (an approximation of) your HRTF is subtracted to obtain a relative loudness contour.
+3. A smooth _baseline_ is fit to and then subtracted from the relative contour to give the _residual_.
+4. _Features_ (either peaks or valleys) deviating significantly from the baseline are corrected with an EQ filter.
 
-The correct way to do this would be as follows. Put very accurate microphones in both of your ear canals
-and sit in an anechoic chamber. Have a very accurate speaker play a tone sweep from a bunch of different
-angles at a fixed distance from your head and record the result. That gives you your HRTF. Then put
-on your desired headphones and play another tone sweep. That gives you the frequency response of
-those headphones on your head. Your desired EQ preset is the difference. Simple!
+### Loudness contour measurement
 
-Alas, as the equipment necessary for this procedure is not available to most people, this author
-included, we are forced to resort to other means. The idea is that, instead of measuring the transfer
-functions directly with a microphone and tone sweep, we can approximate them on the basis of perceived
-loudness. Flatiron plays you hundreds of pairs of tones at different frequencies and volumes and asks you
-to choose the louder one. It then performs an empirical Bayesian fit, allowing for both a degree of random
-noise in your answers and certain confounding factors like a time-order bias and a bias towards the higher-pitched sound, to determine the underlying perceived
-loudness as a function of frequency, which is a stand-in for the physical frequency response of the listening
-device. In principle, doing this with both a pair of headphones and a speaker will approximate the result
-of the procedure described above.
+The loudness contour is calculated using empirical Bayesian inference, assuming that your responses during the trials are determined by that contour plus some random noise and a few confounding perceptual biases. See [the design doc](DESIGN.md) for details of the model. An important limitation of the comparison test type is that only the relative loudness of nearby frequencies are ever directly tested, so small errors can compound to make the broad shape of the contour unreliable. One purpose of the baseline is to absorb these broadband errors, making the corrections focus on the more trustworthy narrow features, but this only partially mitigates the problem. A more direct solution is the threshold test, which doesn't suffer from the same compounding errors. When comparison and threshold trials are used together, the threshold data will be used to anchor the broadband shape of the loudness contour while the fine structure is still inferred primarily from the more precise comparison trials. This joint fit is opt-in (by default threshold trials are just ignored) and can be toggled with the `--threshold-fit` option. 
 
-Unfortunately, in practice it's not quite that simple. For one, since the trials only give information
-about the relative loudness at nearby frequencies, small errors can accumulate, making the large-scale
-tilt of the response untrustworthy. Yes, in principle Flatiron can measure your HRTF using a speaker,
-but that's only if you have nice, flat studio monitors and a very acoustically well-treated space.
-Generally, speaker colorations and room reflections will make that far too noisy to use naively as a target.
+### References
 
-Flatiron deals with these limitations in a few ways. For one, by default it only attempts to smooth out narrow
-features in the frequency response (treble notches, basically), not correct broadband tonal qualities.
-Specifically, after subtracting the HRTF reference, it fits a smooth baseline to the remaining headphone
-response, then only features that deviate from _that_ are narrower than a half octave, and clear a
-certain threshold for statistical significance get smoothed.
+Getting an accurate estimate of your HRTF is one of the hardest parts of the correction process, and Flatiron offers multiple methods, configurable with the `--reference`/`-r` option. In principle, your HRTF can be measured directly using the same perceptual testing methodology that Flatiron uses with headphones, applied to a speaker. However, this will only give usable results if you have a reference-class studio monitor and a very acoustically well-treated room. If you are so lucky, then `speaker:<PROFILE>` will use the measured loudness contour of a speaker profile directly as the reference contour (several speakers can be listed, `speaker:<PROFILE1>,<PROFILE2>,...`, and are combined much like a consensus). For the rest of us, there are a few alternatives. 
 
-But even with this conservative approach, a
-raw speaker response curve generally won't make for a suitable reference. Instead, Flatiron offers a few
-reference options. The default is a generic diffuse field HRTF, taken from a combination of the ISO 226 and
-ISO 389-7 standards. You can also select a free field reference with `config -r free`.
-(Diffuse field and free field refer to slightly different ways of handling the fact that HRTFs depend
-on the direction from which sound enters your ear. Free field considers only sound from directly in front
-of your head, while diffuse field averages over all directions.)
-A better option, if you're lucky enough to own multiple headphones (all ideally close-ish
-to a reference tuning) is the "consensus" baseline. This combines the measured responses of all the headphones,
-keeping features that they agree on and smoothing out regions where they differ. It can be selected with
-`config -r consensus:<PROFILE1>,<PROFILE2>,...`. This still isn't perfect though, because a feature being
-present in the HpTF of every headphone doesn't necessarily mean it's really there in your HRTF. It could be
-random chance, or more likely, a common artifact arising from some generic interaction of any headphone
-cup with your ear geometry. Adding a speaker profile to the consensus, even a very noisy one, helps
-Flatiron identify and ignore such features.
+By default, the fixed, standardized loudness contours defined in ISO 389-7 and ISO 226 are used. These come in two flavors: diffuse-field (`diffuse`, the default) and free-field (`free`). The difference arises from the fact that the frequency response of the human ear varies with the direction that the sound arrives from, so a person doesn't actually have a single unambiguous HRTF. Diffuse-field resolves this by averaging over all possible incidence directions, while free-field considers only sound coming from directly ahead.
 
-Most of Flatiron's configuration options have to do with these issues: controlling either the reference
-or how features are identified and corrected. Getting good results for your specific devices and anatomy
-may require a degree of trial and error, backed by subjective listening tests.
+Using a standardized reference contour has the same issue as using measurements of headphones taken on a standardized rig: it doesn't account for your specific anatomy. Since HRTFs (especially in diffuse field) are generally less "spiky" than the perceived response of headphones, the problem is less dire and the standardized curves can give acceptable results, but it still isn't ideal. Also, comparison-only contours often disagree significantly with the standardized references, so augmenting with the threshold test is more or less mandatory. For these reasons, if you have access to multiple headphones of reasonable quality, the "consensus" reference may be a better option, which can be selected as `consensus:<PROFILE1>,<PROFILE2>,...`. This combines the measured loudness contours of the chosen profiles in a way that keeps only features which are present in a majority of them, under the assumption that those are more likely to be coming from your ears. The accuracy can be further improved by including a speaker profile (even a very noisy one) as well, which won't contribute directly to the consensus contour like the headphone profiles but will help identify features that are artificial but still present on any headphone because of a generic interaction between your ears and any headphone cup. Lastly, if you want to use a consensus of profiles to identify narrow features unique to your HRTF but stick with the broad tonality of one of the standardized curves, the `--reference-broad {diffuse|free}` option enables this (and works the same way with a speaker reference).
+
+### Feature identification and correction
+
+Because of the aforementioned limitations of the measurement methodology, Flatiron is conservative by default with the EQ presets it generates. It only attempts to smooth (perhaps you could even say "iron") out large-amplitude narrow features, ignoring broad tonality and any deviations smaller than the estimated measurement error. This is achieved in a few ways. First is with the baseline (step 3 of the pipeline) which absorbs any overall tilt in the measured contour compared to the chosen reference. Then, peaks and valleys in the remaining residual are corrected only if they are both smaller than a certain width (`--width`/`-w`, default one octave) and can be distinguished from random noise with greater than a certain statistical significance (`--k-narrow`/`-k`, default 2 sigma). By setting `--broad-strength`, features wider than the selected cutoff will also be partially corrected (with 100 corresponding to full correction), with their own statistical significance threshold `--k-broad`.  
+
+Finally, much more aggressive correction methods that shortcut steps 3 and 4 of the pipeline entirely can be selected with `--method`. `match` attempts to simply naively correct the measured contour to the reference, with no other limitations, and `smooth` ignores the reference entirely and removes any feature narrower than `--smooth-width`. (Alternatively, `smooth` can be thought of as `match` with a smoothed version of the measured contour as the reference.) These will probably give poor results but are available for experimentation.
