@@ -70,15 +70,15 @@ def _device(text: str | None) -> int | None:
                      "give more of the name, or its index")
 
 
-def _stimulus(text: str) -> StimulusSpec:
-    """noise[:N] (1/N-octave band, default 12), warble[:N] (a 1/N-octave swing, default 12) or tone."""
+def _tone(text: str) -> StimulusSpec:
+    """noise[:N] (1/N-octave band, default 12), warble[:N] (a 1/N-octave swing, default 12) or pure."""
     kind, _, n = text.strip().partition(":")
     if kind not in KINDS:
-        raise argparse.ArgumentTypeError(f"unknown stimulus {kind!r}: noise[:N], warble[:N] or tone")
-    if kind == "tone":
+        raise argparse.ArgumentTypeError(f"unknown tone {kind!r}: noise[:N], warble[:N] or pure")
+    if kind == "pure":
         if n:
-            raise argparse.ArgumentTypeError("tone takes no bandwidth")
-        return StimulusSpec(kind="tone")
+            raise argparse.ArgumentTypeError("a pure tone takes no bandwidth")
+        return StimulusSpec(kind="pure")
     try:
         per_octave = int(n) if n else 12
     except ValueError:
@@ -341,26 +341,26 @@ def _launch_speaker(args, prof):
     return _launch(args, sweep=False, profile=prof, speaker=speaker, max_trials=block)
 
 
-CROSS_EAR_PCT = 10.0  # default share of cross-ear trials in loudness sessions (DESIGN.md, "Cross-ear trials")
-# Per kind of session: its default length (minutes) and stimulus.
-MEASURE_DEFAULTS = {"loudness": (12.0, StimulusSpec()), "threshold": (8.0, StimulusSpec()),
+CROSS_EAR_PCT = 10.0  # default share of cross-ear trials in comparison sessions (DESIGN.md, "Cross-ear trials")
+# Per kind of session: its default length (minutes) and tone.
+MEASURE_DEFAULTS = {"comparison": (12.0, StimulusSpec()), "threshold": (8.0, StimulusSpec()),
                     "centre": (5.0, StimulusSpec(bandwidth_oct=1.0))}
 # Options that only some kinds of session take: (attribute, flag, the kinds).
-MEASURE_ONLY = (("cross_ear", "--cross-ear", ("loudness",)), ("active_eq", "--active-eq", ("loudness",)),
-                ("eq_note", "--eq-note", ("loudness",)), ("max_match_boost", "--max-match-boost", ("loudness",)),
-                ("sweep", "-s/--sweep", ("loudness",)), ("sweep_seconds", "--sweep-seconds", ("loudness",)),
-                ("block", "--block", ("loudness",)), ("match", "--no-match", ("loudness", "centre")))
+MEASURE_ONLY = (("cross_ear", "--cross-ear", ("comparison",)), ("active_eq", "--active-eq", ("comparison",)),
+                ("eq_note", "--eq-note", ("comparison",)), ("max_match_boost", "--max-match-boost", ("comparison",)),
+                ("sweep", "-s/--sweep", ("comparison",)), ("sweep_seconds", "--sweep-seconds", ("comparison",)),
+                ("block", "--block", ("comparison",)), ("match", "--no-match", ("comparison", "centre")))
 
 
 def cmd_measure(args):
-    """Loudness sessions (or speaker blocks), or with --threshold or --centre
+    """Comparison sessions (or speaker blocks), or with --threshold or --centre
     those kinds; one flow in the UI (DESIGN.md, "Session flow")."""
-    mode = "threshold" if args.threshold else "centre" if args.centre else "loudness"
+    mode = "threshold" if args.threshold else "centre" if args.centre else "comparison"
     for attr, flag, modes in MEASURE_ONLY:
         value = getattr(args, attr)
         given = value is False if attr == "match" else value not in (None, False)
         if given and mode not in modes:
-            print(f"{flag} is for {' and '.join({'loudness': 'loudness', 'centre': 'centring'}[m] for m in modes)} "
+            print(f"{flag} is for {' and '.join({'comparison': 'comparison', 'centre': 'centring'}[m] for m in modes)} "
                   "sessions.")
             return 1
     minutes, stimulus = MEASURE_DEFAULTS[mode]
@@ -371,7 +371,7 @@ def cmd_measure(args):
     if prof is None:
         return 1
     if prof.kind == "speaker":
-        if mode != "loudness":
+        if mode != "comparison":
             print(f"{prof.read()['label']!r} is a speaker profile: {mode} sessions are for headphones and IEMs.")
             return 1
         if args.cross_ear is not None:
@@ -381,7 +381,7 @@ def cmd_measure(args):
     if args.block is not None:
         print("--block is for speaker profiles.")
         return 1
-    if mode != "loudness":
+    if mode != "comparison":
         return _launch_detection(args, prof, mode)
     cross = CROSS_EAR_PCT if args.cross_ear is None else args.cross_ear
     if not 0 <= cross <= 100:
@@ -855,7 +855,7 @@ SPEAKER_FIELDS = ("speaker_window_oct", "speaker_colour_db", "consensus_gain_sd"
 FIT_OPTIONS = [
     (("-w", "--width"), "max_width_oct", dict(type=float, help="max feature width W in octaves (1/3 to 2)")),
     (("-r", "--reference"), "reference",
-     dict(help="diffuse (default: diffuse field), free (frontal free field), none, a CSV of freq_hz,db, or consensus:A,B,C for the raw curves of those "
+     dict(help="diffuse (default: diffuse field), free (frontal free field), none, a CSV of freq_hz,db, or consensus:A,B,C for the loudness contours of those "
                "profiles (this one only if listed)")),
     (("--consensus-prior",), "consensus_prior",
      dict(type=float, help="with a consensus reference: scale on the prior SD of your own narrow structure (0.5 dB "
@@ -918,9 +918,9 @@ FIT_OPTIONS = [
     (("--method",), "method",
      dict(choices=("features", "smooth", "match"),
           help="features (default): correct the significant features found against the baseline; "
-               "smooth (experimental): the baseline is the curve smoothed over --smooth-width, and every "
+               "smooth (experimental): the baseline is the relative contour smoothed over --smooth-width, and every "
                "residual is corrected, with no feature detection (more correction, noise included); "
-               "match (experimental): correct the whole curve toward the reference, tonality included")),
+               "match (experimental): correct the whole relative contour toward the reference, tonality included")),
     (("--baseline",), "baseline",
      dict(choices=("robust", "joint"),
           help="joint (default): the posterior mean of the tonality under a model of tonality plus features, which "
@@ -1398,7 +1398,7 @@ def _config_profile(args, reset):
         print("Reference: consensus of " + ", ".join(Profile(s, root).read()["label"] for s in heads)
               + (", with " + ", ".join(Profile(s, root).read()["label"] for s in speakers) if speakers else ""))
         if len(heads) == 1:
-            print("Warning: a single headphone's curve, not a consensus.")
+            print("Warning: a single headphone's contour, not a consensus.")
         elif len(heads) == 2:
             print("Warning: with two headphones the consensus is their weighted mean, not a median.")
     if new.threshold_fit and (changes.keys() & {"threshold_fit", "reference", "consensus_broad"}):
@@ -1535,7 +1535,7 @@ def _compare_references(spec: str | None, threshold: bool) -> dict | None:
             out[label] = ((lambda n: lambda f: threshold_sensitivity(n, f))(name) if threshold
                           else (lambda n: lambda f: reference(n, f))(name))
         elif name == "none" or name.startswith(CONSENSUS_PREFIX.rstrip(":")):
-            print(f"-r {name}: compare draws diffuse, free or a CSV file (curves are always shown "
+            print(f"-r {name}: compare draws diffuse, free or a CSV file (contours are always shown "
                   "against flat; a consensus is a profile's own, see: flatiron report).")
             return None
         else:
@@ -1940,9 +1940,10 @@ def main(argv=None):
         profile_arg(s)
         device_arg(s)
         s.add_argument("-m", "--minutes", type=float, default=12.0, help="session length, at most 15")
-        s.add_argument("--stimulus", type=_stimulus, default=StimulusSpec(), metavar="noise[:N]|warble[:N]|tone",
+        s.add_argument("--tone", dest="stimulus", type=_tone, default=StimulusSpec(),
+                       metavar="noise[:N]|warble[:N]|pure",
                        help="noise:N, a 1/N-octave noise band (default noise:12); warble:N, a tone swinging "
-                            "over 1/N octave (default 12); tone, a pure tone")
+                            "over 1/N octave (default 12); pure, a pure tone")
         s.add_argument("--active-eq", metavar="APO_TXT",
                        help="system EQ in effect while measuring (Equalizer APO / AutoEQ text)")
         s.add_argument("--eq-note", help="free-text note on the EQ context")
@@ -1954,7 +1955,7 @@ def main(argv=None):
                        help="loudness matching: the most a quiet region is raised above the set level "
                             "(0 to 24 dB, default 12)")
 
-    s = sub.add_parser("measure", help="measuring sessions: loudness (the default), or --threshold or --centre")
+    s = sub.add_parser("measure", help="measuring sessions: comparison (the default), or --threshold or --centre")
     profile_arg(s)
     device_arg(s)
     kind = s.add_mutually_exclusive_group()
@@ -1965,28 +1966,28 @@ def main(argv=None):
     s.add_argument("--new", action="store_true", help="start a new profile with this name")
     s.add_argument("-m", "--minutes", type=float,
                    help="session length, at most 15 (default 12; threshold 8, centring 5)")
-    s.add_argument("--stimulus", type=_stimulus, metavar="noise[:N]|warble[:N]|tone",
-                   help="noise:N, a 1/N-octave noise band; warble:N, a tone swinging over 1/N octave; tone, a "
+    s.add_argument("--tone", dest="stimulus", type=_tone, metavar="noise[:N]|warble[:N]|pure",
+                   help="noise:N, a 1/N-octave noise band; warble:N, a tone swinging over 1/N octave; pure, a "
                         "pure tone (default noise:12; centring noise:1, since narrower bands are hard to place)")
     s.add_argument("--no-match", dest="match", action="store_false", default=None,
-                   help="loudness and centring: play every burst at the set level instead of matching their "
+                   help="comparison and centring: play every burst at the set level instead of matching their "
                         "loudness to the fit so far (matching keeps quiet regions audible without the loud "
                         "ones getting uncomfortable)")
     s.add_argument("--debug", action="store_true",
                    help="D during trials shows each burst's frequency and level (and the running estimate); "
                         "answers given while it shows are marked in the session file")
     s.add_argument("--cross-ear", type=float, metavar="PCT",
-                   help="loudness: share of trials comparing the two ears (0 to 100, default 10; 0: none)")
+                   help="comparison: share of trials comparing the two ears (0 to 100, default 10; 0: none)")
     s.add_argument("--active-eq", metavar="APO_TXT",
-                   help="loudness: system EQ in effect while measuring (Equalizer APO / AutoEQ text; TinCan is "
+                   help="comparison: system EQ in effect while measuring (Equalizer APO / AutoEQ text; TinCan is "
                         "read by itself)")
-    s.add_argument("--eq-note", help="loudness: free-text note on the EQ context")
+    s.add_argument("--eq-note", help="comparison: free-text note on the EQ context")
     s.add_argument("--max-match-boost", type=float, metavar="DB",
-                   help="loudness: the most loudness matching raises a quiet region above the set level "
+                   help="comparison: the most loudness matching raises a quiet region above the set level "
                         "(0 to 24 dB, default 12)")
     s.add_argument("-s", "--sweep", action="store_true",
-                   help="loudness: start with the coarse sweep, through the current correction if there is one")
-    s.add_argument("--sweep-seconds", type=float, help="loudness: sweep length each way (default 30)")
+                   help="comparison: start with the coarse sweep, through the current correction if there is one")
+    s.add_argument("--sweep-seconds", type=float, help="comparison: sweep length each way (default 30)")
     s.add_argument("--block", type=int, metavar="N",
                    help="speaker profiles: trials per block, one position each (16 to 60, default 32)")
     s.set_defaults(func=cmd_measure)
@@ -2054,7 +2055,7 @@ def main(argv=None):
     s.add_argument("--sessions", metavar="ID|PROFILE[,...]",
                    help="what the fits use: session ids, and profile names for all of a profile's sessions "
                         "(new ones included). Another profile pools its trials in: the same headphones measured "
-                        "with another stimulus, say. Default: all of this profile's")
+                        "with another tone type, say. Default: all of this profile's")
     s.add_argument("--reset", metavar="SETTING[,SETTING]|all",
                    help="back to the default: the named settings (e.g. width,broad-strength), sessions, checkpoint, "
                         "or all (every setting and the sessions, not the checkpoint). Not with other changes")
@@ -2082,7 +2083,7 @@ def main(argv=None):
     s.add_argument("--csv", metavar="FILE", help="dump the level, reference, baseline and residual with SDs, per ear")
     s.set_defaults(func=cmd_report)
 
-    s = sub.add_parser("compare", help="compare profiles per ear: their curves, narrow parts, and where they differ most")
+    s = sub.add_parser("compare", help="compare profiles per ear: their loudness contours, narrow parts, and where they differ most")
     s.add_argument("profiles", nargs="+", metavar="PROFILE", help="two to eight profiles")
     s.add_argument("-H", "--no-html", action="store_true",
                    help="don't open the HTML comparison in a browser (it's still written)")
@@ -2093,12 +2094,12 @@ def main(argv=None):
     s.add_argument("--broad-spread", type=float, metavar="DB",
                    help="shade where the broad parts (tonality) span more than this between profiles (default 4 dB)")
     s.add_argument("-r", "--reference", metavar="REF[,REF...]",
-                   help="draw these beside the curves (which are still shown against flat), aligned with them: "
+                   help="draw these beside the contours (which are still shown against flat), aligned with them: "
                         "diffuse, free (each at 60 phon) or a CSV of freq_hz,db rows")
     s.add_argument("--threshold-fit", action="store_true",
-                   help="compare the curves at threshold (threshold sessions in, your loudness-threshold gap out), "
+                   help="compare the contours at threshold (threshold sessions in, your loudness-threshold gap out), "
                         "for every profile whatever its own setting, and draw diffuse and free at threshold; "
-                        "otherwise each profile's loudness-only curve")
+                        "otherwise each profile's comparison-only contour")
     s.set_defaults(func=cmd_compare)
 
     s = sub.add_parser("export", help="write the current fit's correction for an EQ host")

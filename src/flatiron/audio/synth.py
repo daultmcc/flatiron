@@ -15,7 +15,7 @@ from flatiron.audio.limiter import CEILING_DB, db_to_amp
 from flatiron.audio.stimulus import StimulusSpec, band_edges
 
 # (kind, label, noise bandwidth in octaves)
-STIMULI = (("tone", "pure tone", None), ("warble", "warble", None), ("noise", "1/24-oct noise", 1 / 24),
+STIMULI = (("pure", "pure tone", None), ("warble", "warble", None), ("noise", "1/24-oct noise", 1 / 24),
            ("noise", "1/12-oct noise", 1 / 12), ("noise", "1/3-oct noise", 1 / 3))
 F_MIN, F_MAX = 20.0, 20_000.0  # the tone generator's range
 GLIDE_TAU_S = 0.02

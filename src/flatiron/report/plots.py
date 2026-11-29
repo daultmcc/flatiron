@@ -102,10 +102,10 @@ def ear_figure(c: EarCorrection, session_R: list[np.ndarray] | None = None, them
         ax.fill_between(g, c.baseline - c.baseline_sd, c.baseline + c.baseline_sd, color=t["s2"], alpha=t["band"],
                         linewidth=0)
     ax.plot(g, c.baseline, color=t["s2"], linewidth=2)
-    _label_end(ax, xr, D[-1], "measured ±1 SD", t["s1"], t, dy=1.0 if D[-1] >= c.baseline[-1] else -1.0)
+    _label_end(ax, xr, D[-1], "contour ±1 SD", t["s1"], t, dy=1.0 if D[-1] >= c.baseline[-1] else -1.0)
     _label_end(ax, xr, c.baseline[-1], "baseline" if c.baseline_sd is None else "baseline ±1 SD", t["s2"], t,
                dy=-1.0 if D[-1] >= c.baseline[-1] else 1.0)
-    ax.set_title("Measured level relative to reference", color=t["ink"], fontsize=10, loc="left")
+    ax.set_title("Relative loudness contour", color=t["ink"], fontsize=10, loc="left")
     ax.set_ylabel("dB", color=t["muted"], fontsize=8)
 
     ax = axes[1]
@@ -201,7 +201,7 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
         g = c.grid
         _style(ax, t, g[0], g[-1])
         ax.plot(g, c.E - c.E.mean(), color=t["s1"], linewidth=2)
-        ax.set_title("Reference curve", color=t["ink"], fontsize=10, loc="left")
+        ax.set_title("Reference contour", color=t["ink"], fontsize=10, loc="left")
     else:
         g = x.grid
         _style(ax, t, g[0], g[-1])
@@ -221,7 +221,7 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
         span = max(np.ptp(full), 4)
         for k, (y, text, col) in enumerate(ends):
             _label_end(ax, g[-1], y, text, col, t, dy=(k - 1) * span * 0.12)
-        ax.set_title("Reference curve", color=t["ink"], fontsize=10, loc="left")
+        ax.set_title("Reference contour", color=t["ink"], fontsize=10, loc="left")
 
         ax = axes[1]
         _style(ax, t, g[0], g[-1])
@@ -279,7 +279,7 @@ def threshold_figure(view, ear: str, theme: str = "light") -> bytes:
     span = max(max(np.ptp(c.values) for c, *_ in lines), 4)
     for k, (y, text, col) in enumerate(ends):
         _label_end(ax, g[-1], y, text, col, t, dy=(k - (len(ends) - 1) / 2) * span * 0.12)
-    ax.set_title("Loudness and threshold (sensitivity), flat reference", color=t["ink"], fontsize=10, loc="left")
+    ax.set_title("Loudness and threshold contours (threshold as a sensitivity)", color=t["ink"], fontsize=10, loc="left")
     ax.set_ylabel("dB", color=t["muted"], fontsize=8)
     ax.set_xlabel("frequency (Hz)", color=t["muted"], fontsize=8)
     return _png_of(fig, t)

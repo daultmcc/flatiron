@@ -158,7 +158,7 @@ def reference_notes(pf: ProfileFit, kept: bool = False) -> list[str]:
         if len(sh.speakers) == 1:
             out.append("Warning: with one speaker, its own colouration can't be told from your ears'.")
     if len(c.members) == 1:
-        out.append("Warning: a single headphone's curve, not a consensus.")
+        out.append("Warning: a single headphone's contour, not a consensus.")
     elif len(c.members) == 2:
         out.append("Warning: with two headphones the consensus is their weighted mean, not a median.")
     return out
@@ -168,7 +168,7 @@ def method_notes(pf: ProfileFit) -> list[str]:
     st = pf.correction.settings
     out = []
     if st.method == "match":
-        out.append("Method: match (experimental): the whole curve is corrected; features listed are only what's "
+        out.append("Method: match (experimental): the whole relative contour is corrected; features listed are only what's "
                    "significant.")
     return out
 
@@ -252,7 +252,7 @@ def count_lines(profile: Profile, pf: ProfileFit, speaker: bool) -> list[str]:
     """Sessions and trials of each kind, one line each (kinds with none left out)."""
     per_ear = lambda counts: " · ".join(f"{EAR_NAMES[e]} {_n(counts[e], 'trial')}" for e in pf.fits)
     cross = 0 if speaker else sum(len(s.cross_trials()) for s in pf.sessions)
-    out = [f"{'Speaker' if speaker else 'Loudness'}: {_n(len(pf.sessions), 'block' if speaker else 'session')}"
+    out = [f"{'Speaker' if speaker else 'Comparison'}: {_n(len(pf.sessions), 'block' if speaker else 'session')}"
            + (f" (pooled with {', '.join(pf.pooled)})" if pf.pooled else "") + " · "
            + per_ear({e: f.n_trials for e, f in pf.fits.items()})
            + (f" · Cross-ear {_n(cross, 'trial')}" if cross else "")]
@@ -334,7 +334,7 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
            '<p class="meta">' + "<br>".join(html.escape(x) for x in [top] + count_lines(profile, pf, speaker)) + "</p>"]
     out += [f'<p class="note">{html.escape(n)}</p>' for n in top_notes(pf, speaker, balance=False)]
 
-    out.append("<h2>Measured response</h2>")
+    out.append("<h2>Loudness contour</h2>")
     tilt = tilt_text(pf)
     if tilt:
         out.append(f'<p class="meta">{html.escape(tilt)}</p>')
@@ -342,7 +342,7 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
         ear_head(e)
         + _picture(ear_figure(c, c.session_R, "light", st.f_lo, st.f_hi, speaker),
                    ear_figure(c, c.session_R, "dark", st.f_lo, st.f_hi, speaker),
-                   f"{EAR_NAMES[e]} ear: measured level and residual")
+                   f"{EAR_NAMES[e]} ear: relative loudness contour and residual")
         + '<p class="meta">' + "<br>".join(html.escape(v) for v in fitted_values(pf.fits[e], speaker)) + "</p>"
         for e, c in ears]))
 
@@ -350,7 +350,7 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
     if view is not None:
         out.append("<h2>Thresholds</h2>")
         out.append(_columns([ear_head(e) + _picture(threshold_figure(view, e, "light"), threshold_figure(view, e, "dark"),
-                                                    f"{EAR_NAMES[e]} ear: loudness and threshold")
+                                                    f"{EAR_NAMES[e]} ear: loudness and threshold contours")
                              for e, _ in ears]))
         # The gap and the fitted values are the listener's or the profile's, the same for both ears.
         single = (_picture(gap_figure(view, "light"), gap_figure(view, "dark"), "The loudness-threshold gap")

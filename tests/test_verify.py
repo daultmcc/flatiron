@@ -16,7 +16,7 @@ def test_preview_gain_on_a_tone_matches_the_filter():
     from flatiron.audio.biquad import PeakingFilter, response_db
 
     for fc, ear, f in ((6000, "L", PeakingFilter(6000, -6, 4)), (4000, "R", PeakingFilter(3000, 4, 2))):
-        x = make_stimulus(fc, StimulusSpec(kind="tone"))
+        x = make_stimulus(fc, StimulusSpec(kind="pure"))
         _, g = EQ.burst_gain_db(x, ear)
         assert g == pytest.approx(response_db([f], [fc])[0], abs=0.15)
 

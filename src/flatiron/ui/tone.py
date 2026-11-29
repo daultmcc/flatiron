@@ -19,7 +19,7 @@ EAR_LABELS = {"L": "LEFT ear", "R": "RIGHT ear", "LR": "BOTH ears"}
 TAP_SIZES = ((1 / 96, "1/96"), (1 / 48, "1/48"), (1 / 24, "1/24"), (1 / 12, "1/12"), (1 / 6, "1/6"))  # oct
 DEFAULT_TAP = 2
 TICK_S = 1 / 60
-KEYS = ("←/→ frequency (tap faster to glide faster)   ↑/↓ tap size   G go to   E ear   S stimulus   +/− level\n"
+KEYS = ("←/→ frequency (tap faster to glide faster)   ↑/↓ tap size   G go to   E ear   S tone type   +/− level\n"
         "Q correction on/off   P/D mark a peak/dip   U undo mark   Space pause   Esc quit")
 
 CSS = """
@@ -129,7 +129,7 @@ class ToneApp(App):
         Binding("up", "tap_size(1)", "Bigger taps", show=False),
         Binding("down", "tap_size(-1)", "Smaller taps", show=False),
         Binding("e", "ear", "Ear", show=False),
-        Binding("s", "stimulus", "Stimulus", show=False),
+        Binding("s", "stimulus", "Tone type", show=False),
         Binding("plus,equals_sign", "level(1)", "Louder", show=False),
         Binding("minus,underscore", "level(-1)", "Quieter", show=False),
         Binding("q", "eq", "Correction", show=False),

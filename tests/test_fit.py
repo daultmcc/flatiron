@@ -329,9 +329,9 @@ def test_config_and_report_cli(tmp_path, monkeypatch, capsys):
     assert opened == [report.as_uri()]
     html = report.read_text()
     assert html.count("<picture>") == 6 and "Left ear" in html  # per ear: fit, correction, reference
-    sections = ["Measured response", "Features", "Correction", "Reference", "Settings"]
+    sections = ["Loudness contour", "Features", "Correction", "Reference", "Settings"]
     assert [html.index(f"<h2>{h}</h2>") for h in sections] == sorted(html.index(f"<h2>{h}</h2>") for h in sections)
-    assert re.search(r'<h2>Measured response</h2><p class="meta">Tilt relative to reference: [+-]\d+\.\d\d dB/oct</p>', html)
+    assert re.search(r'<h2>Loudness contour</h2><p class="meta">Tilt relative to reference: [+-]\d+\.\d\d dB/oct</p>', html)
     assert "diffuse field (ISO 226 + ISO 389-7)" in html.split("<h2>Reference</h2>")[1]
     report.unlink()
     assert main(["report", "-H"]) == 0 and len(opened) == 1  # -H: written, not opened

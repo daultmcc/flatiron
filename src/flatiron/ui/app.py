@@ -725,14 +725,14 @@ class TrialScreen(Screen):
 
 
 def session_kind(runner) -> str:
-    """loudness, verify, speaker, threshold or centring."""
+    """comparison, verify, speaker, threshold or centring."""
     if getattr(runner, "threshold", False):
         return "threshold"
     if getattr(runner, "centring", False):
         return "centring"
     if runner.speaker:
         return "speaker"
-    return "verify" if runner.settings.preview is not None else "loudness"
+    return "verify" if runner.settings.preview is not None else "comparison"
 
 
 class IntroScreen(MessageScreen):
@@ -743,11 +743,11 @@ class IntroScreen(MessageScreen):
 
     BINDINGS = [Binding("enter", "start", "Start"), Binding("escape,q", "cancel", "Quit")]
     TEXT = {
-        "loudness": ("Loudness session",
+        "comparison": ("Comparison session",
                      "Pairs of short bursts. Say which was louder: ↑ the first, ↓ the second. Some pairs have one "
                      "burst in each ear. If they seem equal, pick the likelier one."),
         "verify": ("Verify session",
-                   "As a loudness session, with the current correction applied to every burst: ↑ the first "
+                   "As a comparison session, with the current correction applied to every burst: ↑ the first "
                    "was louder, ↓ the second."),
         "speaker": ("Speaker blocks",
                     "Pairs of bursts from the speaker, one ear open (the other plugged). Say which was louder: "

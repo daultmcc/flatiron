@@ -57,7 +57,7 @@ def test_answer_maps_interval_to_stimulus(tmp_path):
 
 
 def test_buffer_order_levels_and_ear(tmp_path):
-    settings = RunSettings(stimulus=StimulusSpec(kind="tone"), level_dbfs=-40)
+    settings = RunSettings(stimulus=StimulusSpec(kind="pure"), level_dbfs=-40)
     # (An explicit starting level overrides the last session's.)
     r = TrialRunner(Profile.open("x", root=tmp_path), settings, config=FAST_CFG, seed=3)
     for _ in range(10):
@@ -274,22 +274,24 @@ def test_sessions_with_different_stimuli_pool_with_their_keys(tmp_path):
     from flatiron.audio.stimulus import StimulusSpec
 
     prof = Profile.open("x", root=tmp_path)
-    for spec in (StimulusSpec(), StimulusSpec(bandwidth_oct=1 / 24), StimulusSpec(kind="tone")):
+    for spec in (StimulusSpec(), StimulusSpec(bandwidth_oct=1 / 24), StimulusSpec(kind="pure")):
         r = TrialRunner(prof, RunSettings(stimulus=spec), config=FAST_CFG, seed=0)
         for _ in range(4):
             r.answer(r.prepare(), True, 400)
         assert set(r.scheduler.ears["L"].trials().stimulus[-2:]) == {
-            {"noise": f"noise:{spec.bandwidth_oct:.6f}", "tone": "point"}[spec.kind]}
+            {"noise": f"noise:{spec.bandwidth_oct:.6f}", "pure": "point"}[spec.kind]}
         r.finish()
     trials, _ = prof.history()
     assert sorted(set(trials["L"].stimulus)) == ["noise:0.041667", "noise:0.083333", "point"]
+    # Sessions stored before the rename call a pure tone "tone".
+    assert StimulusSpec(kind="tone").kind == "pure"
     # A later session's scheduler starts from all of it, keys included.
     r = TrialRunner(prof, config=FAST_CFG, seed=1)
     assert len(set(r.scheduler.ears["L"].trials().stimulus)) == 3
 
 
 def test_cross_ear_trials_play_each_burst_in_its_ear_and_stay_out_of_fits(tmp_path):
-    settings = RunSettings(stimulus=StimulusSpec(kind="tone"), level_dbfs=-40, cross_rate=0.3)
+    settings = RunSettings(stimulus=StimulusSpec(kind="pure"), level_dbfs=-40, cross_rate=0.3)
     prof = Profile.open("x", root=tmp_path)
     r = TrialRunner(prof, settings, config=FAST_CFG, seed=4)
     lis = SimulatedListener({e: design_example("L") for e in "LR"}, seed=0)

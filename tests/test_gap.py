@@ -102,7 +102,7 @@ def test_from_sessions(tmp_path, monkeypatch):
     top = re.search(r'<p class="meta">(.*?)</p>', page).group(1).split("<br>")
     assert re.search(r"preamp [+-]\d+\.\d dB · channel balance \+?\d+\.\d ± \d+\.\d dB( left| right)?$", top[0])
     lines = count_lines(prof, pf, False)
-    assert top[1:] == lines and lines[0].startswith("Loudness: 1 session · Left ")
+    assert top[1:] == lines and lines[0].startswith("Comparison: 1 session · Left ")
     n = {e: int(re.search(rf"{w} (\d+) trials", lines[1]).group(1)) for e, w in (("L", "Left"), ("R", "Right"))}
     assert lines[1].startswith("Threshold: 1 session · ") and sum(n.values()) == 320
     assert 'class="note">Channel balance' not in page

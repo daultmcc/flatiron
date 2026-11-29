@@ -538,7 +538,7 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     assert "Spread between profiles" in out and "Narrow feature disagreements:" in out and "Right ear" not in out
     page = (tmp_path / "flatiron" / "cache" / "comparison.html").read_text()
     assert page.count("<picture>") == 1 and "Left ear" in page and "All features" not in page
-    assert "aligned curves, broad and narrow parts" in page and not opened  # -H: written, not opened
+    assert "aligned contours, broad and narrow parts" in page and not opened  # -H: written, not opened
     assert main(["compare", "One", "Two", "--broad-spread", "-1"]) == 1
     assert main(["compare", "One", "Two", "--broad-spread", "2"]) == 0
     assert len(opened) == 1

@@ -60,7 +60,7 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
     for i, (label, ref) in enumerate(c.references.items()):
         ax.plot(common, ref - shift, color=t["ink2"], linewidth=1.4, linestyle=REF_STYLES[i % len(REF_STYLES)],
                 label=label)
-    ax.set_title("Measured response", color=t["ink"], fontsize=10, loc="left")
+    ax.set_title("Loudness contours", color=t["ink"], fontsize=10, loc="left")
     ax.fill_between([], [], [], color=t["muted"], alpha=t["band"], linewidth=0, label="±1 SD")
     ax.legend(loc="upper right", fontsize=8, frameon=False, labelcolor=t["ink2"],
               ncol=min(len(members) + len(c.references) + 1, 5))
@@ -139,14 +139,14 @@ def write_comparison(path: Path, comparisons: dict[str, EarComparison], members:
         out.append('<p class="meta">Fewer than two headphones, so every profile counts.</p>')
     if first.references:
         out.append(f'<p class="meta">Dotted: {html.escape(", ".join(first.references))}, aligned with the '
-                   "profiles' median; the curves aren't measured against it.</p>")
+                   "profiles' median; the contours aren't measured against it.</p>")
     cols = []
     for e, c in comparisons.items():
         light = _png(ear_figure(c, members, "light"))
         dark = _png(ear_figure(c, members, "dark"))
         cols.append(f"<h2>{EAR_NAMES.get(e, e)} ear</h2>"
                     f'<div class="card"><picture><source srcset="{dark}" media="(prefers-color-scheme: dark)">'
-                    f'<img src="{light}" alt="{EAR_NAMES.get(e, e)} ear: aligned curves, broad and narrow parts and '
+                    f'<img src="{light}" alt="{EAR_NAMES.get(e, e)} ear: aligned contours, broad and narrow parts and '
                     'where they differ"></picture></div>'
                     f'<p class="meta">{_spread(c)}</p>')
     out.append(_columns(cols))

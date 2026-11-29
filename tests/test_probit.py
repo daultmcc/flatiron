@@ -242,7 +242,7 @@ def test_heard_level_smears_narrow_notches():
     f = np.array([7300.0, 2000.0])
     point = SimulatedListener(truth, stimulus=None).heard_level("L", f)
     assert np.allclose(point, truth["L"].level(f))
-    tone = SimulatedListener(truth, stimulus=StimulusSpec(kind="tone")).heard_level("L", f)
+    tone = SimulatedListener(truth, stimulus=StimulusSpec(kind="pure")).heard_level("L", f)
     assert np.allclose(tone, point)
     wide = SimulatedListener(truth, stimulus=StimulusSpec()).heard_level("L", f)
     narrow = SimulatedListener(truth, stimulus=StimulusSpec(bandwidth_oct=1 / 24)).heard_level("L", f)
@@ -283,7 +283,7 @@ def test_stimulus_keys_and_band_rows():
     from flatiron.model.probit import band_matrix
     from flatiron.model.grid import interp_matrix
 
-    assert stimulus_key(None) == stimulus_key(StimulusSpec(kind="tone")) == POINT
+    assert stimulus_key(None) == stimulus_key(StimulusSpec(kind="pure")) == POINT
     wide, narrow = stimulus_key(StimulusSpec()), stimulus_key(StimulusSpec(bandwidth_oct=1 / 24))
     assert wide == "noise:0.083333" and narrow == "noise:0.041667"
     assert np.ptp(spectrum_offsets_oct(wide)) == pytest.approx(1 / 12, rel=1e-3)

@@ -14,7 +14,7 @@ def spectrum_db(x, fs=FS, pad=8):
 
 @pytest.mark.parametrize("fc", [850, 1000, 4000, 8400, 15000])
 @pytest.mark.parametrize("spec", [StimulusSpec(), StimulusSpec(bandwidth_oct=1 / 24),
-                                  StimulusSpec(kind="warble"), StimulusSpec(kind="tone")])
+                                  StimulusSpec(kind="warble"), StimulusSpec(kind="pure")])
 def test_band_rejection_one_octave_out(fc, spec):
     x = make_stimulus(fc, spec, seed=3)
     f, s = spectrum_db(x)
@@ -25,7 +25,7 @@ def test_band_rejection_one_octave_out(fc, spec):
     assert inband - out.max() > 40
 
 
-@pytest.mark.parametrize("kind", ["noise", "warble", "tone"])
+@pytest.mark.parametrize("kind", ["noise", "warble", "pure"])
 def test_unit_rms(kind):
     x = make_stimulus(3000, StimulusSpec(kind=kind))
     assert np.sqrt(np.mean(x**2)) == pytest.approx(1.0, rel=1e-9)

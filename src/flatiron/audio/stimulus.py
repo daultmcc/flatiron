@@ -10,7 +10,8 @@ import numpy as np
 
 from flatiron import FS
 
-KINDS = ("noise", "warble", "tone")
+KINDS = ("noise", "warble", "pure")
+LEGACY_KINDS = {"tone": "pure"}  # stored by sessions before the rename
 
 
 @dataclass(frozen=True)
@@ -24,8 +25,10 @@ class StimulusSpec:
     fresh_noise: bool = False  # True: new token per presentation
 
     def __post_init__(self):
+        if self.kind in LEGACY_KINDS:
+            object.__setattr__(self, "kind", LEGACY_KINDS[self.kind])
         if self.kind not in KINDS:
-            raise ValueError(f"unknown stimulus kind {self.kind!r}")
+            raise ValueError(f"unknown tone type {self.kind!r}")
         if not 0.2 <= self.duration <= 0.8:
             raise ValueError("burst length must be 200 to 800 ms")
 
@@ -97,7 +100,7 @@ def stimulus_key(spec: "StimulusSpec | None") -> str:
     """Compact label for what a trial's bursts were, stored per trial so the
     fit can model each stimulus's spectrum: "noise:<bw oct>", "warble:<depth
     oct>", or "point" (a pure tone, or unknown)."""
-    if spec is None or spec.kind == "tone":
+    if spec is None or spec.kind == "pure":
         return POINT
     if spec.kind == "noise":
         return f"noise:{spec.bandwidth_oct:.6f}"

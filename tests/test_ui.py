@@ -534,7 +534,7 @@ async def test_intro_and_the_screen_between_sessions_take_enter_and_esc_or_q(tmp
     app, runners, prof = make_app(tmp_path, minutes=0.02)
     async with app.run_test() as pilot:
         assert isinstance(app.screen, IntroScreen)
-        assert "Loudness session" in str(app.screen.query_one("#title").render())
+        assert "Comparison session" in str(app.screen.query_one("#title").render())
         await pass_channel_check(app, pilot)
         scr = app.screen
         await wait_for(pilot, lambda: scr.accepting)
