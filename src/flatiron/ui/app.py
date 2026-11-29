@@ -777,6 +777,10 @@ class IntroScreen(MessageScreen):
         minutes = self.runner.settings.session_minutes
         text = (how + f"\n\nSessions of up to {minutes:g} minutes. Keep the system volume where it normally "
                 "is, and don't change it during a session: Flatiron sets its own level next.")
+        # The output's problems (Bluetooth, mono, another sample rate), as `devices` flags them.
+        device = getattr(self.runner.session, "device", None) or {}
+        for w in device.get("warnings") or []:
+            text += f"\n\n! {device.get('name', 'Output')}: {w}"
         if self.watch is not None:
             from flatiron.tincan_live import notice
 

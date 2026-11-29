@@ -10,13 +10,13 @@ from flatiron.ui.app import ChannelCheckScreen, FlatironApp, SessionEndScreen, S
 CFG = SchedulerConfig(block_size=20, min_trials_noise_fit=10_000)
 
 
-def make_app(tmp_path, sweep=False, minutes=12.0, sweep_eq=None):
+def make_app(tmp_path, sweep=False, minutes=12.0, sweep_eq=None, device=None):
     prof = Profile.open("ui test", root=tmp_path)
     settings = RunSettings(session_minutes=minutes)
     runners = []
 
     def make():
-        runners.append(TrialRunner(prof, settings, config=CFG, seed=len(runners)))
+        runners.append(TrialRunner(prof, settings, config=CFG, seed=len(runners), device=device))
         return runners[-1]
 
     app = FlatironApp(make, NullPlayer(), sweep=sweep, sweep_timing=SweepTiming(duration=2.0, gap=0.2),
@@ -526,6 +526,16 @@ async def test_debug_readout_only_with_the_flag(tmp_path):
             await pilot.press("up")
             await wait_for(pilot, lambda: len(runners[0].session.trials) == 1)
         assert runners[0].session.trials[0].peeked == debug
+
+
+async def test_the_introduction_shows_the_outputs_warnings(tmp_path):
+    from flatiron.ui.app import IntroScreen
+
+    device = {"index": 3, "name": "WH-1000XM4", "warnings": ["looks like Bluetooth (lossy, variable latency)"]}
+    app, _, _ = make_app(tmp_path, minutes=0.02, device=device)
+    async with app.run_test():
+        assert isinstance(app.screen, IntroScreen)
+        assert "! WH-1000XM4: looks like Bluetooth" in str(app.screen.query_one("#message").render())
 
 
 async def test_intro_and_the_screen_between_sessions_take_enter_and_esc_or_q(tmp_path):
