@@ -346,6 +346,9 @@ def profile_settings(profile: Profile) -> CorrectionSettings:
     """The profile's settings: defaults, with its changes applied."""
     known = {f.name for f in fields(CorrectionSettings)}
     changed = dict(profile.read().get("settings") or {})
+    if "consensus_broad" in changed:  # renamed reference_broad, with "median" now "measured"
+        old = changed.pop("consensus_broad")
+        changed.setdefault("reference_broad", "measured" if old == "median" else old)
     return replace(default_settings(profile), **{k: v for k, v in changed.items() if k in known})
 
 
@@ -546,6 +549,31 @@ def consensus_members(profile: Profile, st: CorrectionSettings) -> list[Profile]
     return out
 
 
+def speaker_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
+    """The speaker profiles a speaker reference is built from."""
+    out = _listed_profiles(profile, st.speakers, "speaker reference", "-r diffuse", KINDS_GATING)
+    if any(p.slug == profile.slug for p in out):
+        raise ValueError("A speaker reference can't include the profile it's the reference for.")
+    return out
+
+
+def ear_speakers(profile: Profile, st: CorrectionSettings, on_fit: Callable[[], None] | None = None,
+                 anchor=None) -> dict[str, EarConsensus]:
+    """Per ear, the speaker reference (DESIGN.md, "Speaker reference"): the
+    listed speakers' loudness contours, from their own sessions."""
+    from flatiron.fit.consensus import builtin_broad, speaker_colour, speaker_reference
+
+    fits = [(p.slug, perceptual_fits(p, profile_session_ids(p), on_fit)[0]) for p in speaker_members(profile, st)]
+    per_ear = {e: [Source(slug, f[e].grid, f[e].L, f[e].cov, "speaker") for slug, f in fits] for e in EARS}
+    colour, how = st.speaker_colour_db, "set"
+    if colour is None:
+        colour = speaker_colour(list(per_ear.values()), st.f_lo, st.f_hi)
+        how = f"estimated from {len(fits)} speakers" if colour is not None else "the default"
+    name = st.reference_broad
+    broad = None if name == "measured" else (lambda g: builtin_broad(g, name, st.phon, anchor))
+    return {e: speaker_reference(srcs, colour, broad, name, st.f_lo, st.f_hi, how) for e, srcs in per_ear.items()}
+
+
 def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, ProbitFit],
                   own_keys: dict[str, str], on_fit: Callable[[], None] | None = None,
                   anchor=None) -> dict[str, EarConsensus]:
@@ -626,7 +654,8 @@ def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSetti
 
         gap = listener_gap(profile.dir.parent.parent, on_fit)
         anchor = Anchor.of(gap, profile.slug) if gap is not None else None
-    consensus = ear_consensus(profile, settings, fits, keys, on_fit, anchor) if settings.consensus else None
+    consensus = (ear_consensus(profile, settings, fits, keys, on_fit, anchor) if settings.consensus else
+                 ear_speakers(profile, settings, on_fit, anchor) if settings.speakers else None)
     corr = correct(fits, settings, fixed, consensus, anchor)
     return ProfileFit(corr, fits, sessions, {e: f.groups for e, f in fits.items()},
                       [p.read()["label"] for p in pooled_profiles(profile)], gap)

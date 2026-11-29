@@ -79,7 +79,7 @@ def test_from_sessions(tmp_path, monkeypatch):
     # With the threshold fit: the trials are rows of the fit, and diffuse is anchored.
     from dataclasses import replace
 
-    from flatiron.fit.consensus import anchored_broad
+    from flatiron.fit.consensus import builtin_broad
     from flatiron.fit.reference import Anchor, reference
     from flatiron.fit.run import profile_settings, set_profile_settings
 
@@ -127,10 +127,10 @@ def test_from_sessions(tmp_path, monkeypatch):
     p0 = plain.correction.ears["L"]
     assert np.abs((ec.L - ec.E) - (p0.L - p0.E)).max() > 3
     # A consensus with the anchored diffuse field's broad shape.
-    set_profile_settings(prof, replace(profile_settings(prof), reference="consensus:hp", consensus_broad="diffuse"))
+    set_profile_settings(prof, replace(profile_settings(prof), reference="consensus:hp", reference_broad="diffuse"))
     pf = current_fit(prof)
     x = pf.correction.ears["L"].consensus
-    assert x.broad == pytest.approx(anchored_broad(x.grid, Anchor.of(pf.gap, "hp"))[0])
+    assert x.broad == pytest.approx(builtin_broad(x.grid, "diffuse", 60.0, Anchor.of(pf.gap, "hp"))[0])
     from flatiron.report.plots import reference_figure
 
     assert x.broad_source == "diffuse" and reference_figure(pf.correction.ears["L"])[:4] == b"\x89PNG"
@@ -155,20 +155,34 @@ def test_config_rules_for_the_threshold_fit(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     prof = Profile.open("hp", root=current_listener().root)
-    assert main(["config", "hp", "--consensus-broad", "diffuse"]) == 1
-    assert "needs --threshold-fit" in capsys.readouterr().out
+    assert main(["config", "hp", "-r", "consensus:hp"]) in (0, None)
+    capsys.readouterr()
+    # A built-in broad shape doesn't need the threshold fit, but is warned about without it.
+    assert main(["config", "hp", "--reference-broad", "diffuse"]) in (0, None)
+    assert "broad shape is the diffuse field at 60 phon" in capsys.readouterr().out
     assert main(["config", "hp", "--threshold-fit"]) in (0, None)
-    assert "there's no estimate of your loudness-threshold gap" in capsys.readouterr().out  # no threshold sessions
-    assert main(["config", "hp", "--consensus-broad", "diffuse"]) in (0, None)
-    assert main(["config", "hp", "--no-threshold-fit"]) == 1
-    assert "set --consensus-broad median first" in capsys.readouterr().out
-    assert profile_settings(prof).threshold_fit and profile_settings(prof).consensus_broad == "diffuse"
-    assert main(["config", "hp", "--consensus-broad", "median", "--no-threshold-fit"]) in (0, None)
-    assert not profile_settings(prof).threshold_fit
-    main(["config", "hp", "--threshold-fit"])
+    out = capsys.readouterr().out
+    assert "there's no estimate of your loudness-threshold gap" in out  # no threshold sessions
+    assert "60 phon" not in out
+    assert main(["config", "hp", "--no-threshold-fit"]) in (0, None)
+    assert "broad shape is the diffuse field at 60 phon" in capsys.readouterr().out
+    assert profile_settings(prof).reference_broad == "diffuse"
+    main(["config", "hp", "-r", "diffuse", "--threshold-fit"])
     capsys.readouterr()
     main(["config", "hp"])
-    assert "(unused with --threshold-fit)" in capsys.readouterr().out  # phon
+    out = capsys.readouterr().out
+    assert "(unused with --threshold-fit)" in out  # phon
+    assert "(unused without a consensus or speaker reference)" in out  # the broad shape
+
+
+def test_the_old_consensus_broad_setting_still_loads(tmp_path, monkeypatch):
+    from flatiron.fit.run import profile_settings
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    prof = Profile.open("hp", root=current_listener().root)
+    for old, new in (("diffuse", "diffuse"), ("median", "measured")):
+        prof.update(settings={"reference": "consensus:hp", "consensus_broad": old})
+        assert profile_settings(prof).reference_broad == new
 
 
 def test_knots_follow_the_listeners_range():

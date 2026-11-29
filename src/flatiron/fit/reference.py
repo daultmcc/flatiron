@@ -10,8 +10,9 @@ headphone would produce (DESIGN.md, pipeline step 1).
 Anchored at threshold (see Anchor), diffuse and free are ISO 389-7's diffuse-
 and free-field thresholds instead, as sensitivities.
 
-A consensus reference ("consensus:A,B") is built from other profiles' fits, so
-it's made per profile in fit/run.py and doesn't come through here.
+A consensus reference ("consensus:A,B") or a speaker reference ("speaker:A,B")
+is built from other profiles' fits, so it's made per profile in fit/run.py and
+doesn't come through here.
 
 Every reference is returned with its mean removed over the frequencies asked for.
 """
@@ -25,6 +26,7 @@ from flatiron import iso226, iso389_7
 
 BUILTIN = ("free", "diffuse", "none")
 CONSENSUS_PREFIX = "consensus:"
+SPEAKER_PREFIX = "speaker:"
 
 
 def read_curve_csv(path) -> tuple[np.ndarray, np.ndarray]:
@@ -100,8 +102,8 @@ def reference(name: str, freqs, phon: float = 60.0, anchor: Anchor | None = None
     f = np.asarray(freqs, float)
     if anchor is not None and name in ANCHORED:
         return anchored(name, f, anchor)
-    if name.startswith(CONSENSUS_PREFIX):
-        raise ValueError("a consensus reference is only available in a profile's own fit, not here")
+    if name.startswith((CONSENSUS_PREFIX, SPEAKER_PREFIX)):
+        raise ValueError("a consensus or speaker reference is only available in a profile's own fit, not here")
     if name == "none":
         e = np.zeros(f.size)
     elif name == "free":

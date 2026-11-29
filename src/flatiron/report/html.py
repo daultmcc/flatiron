@@ -117,16 +117,28 @@ ANCHORED_TEXT = {"diffuse": "diffuse field at threshold (ISO 389-7), plus your l
                  "free": "free field at threshold (ISO 389-7), plus your loudness-threshold gap"}
 
 
+BROAD_FIELD = {"diffuse": "diffuse field", "free": "free field"}
+
+
+def _broad_text(st, anchored: bool) -> str:
+    if st.reference_broad not in BROAD_FIELD:
+        return ""
+    field = BROAD_FIELD[st.reference_broad]
+    return (f"; broad shape from the {field} at threshold, plus your loudness-threshold gap" if anchored
+            else f"; broad shape from the {field} at {st.phon:g} phon")
+
+
 def reference_description(st, pf: ProfileFit | None = None) -> str:
     anchored = pf is not None and st.threshold_fit and pf.gap is not None
     if st.consensus and pf is not None:
         c = next(iter(pf.correction.ears.values())).consensus
         sp = c.shares.speakers if c.shares is not None else []
-        broad = ("; broad shape from the diffuse field at threshold, plus your loudness-threshold gap"
-                 if anchored and st.consensus_broad == "diffuse" else "")
-        return f"Reference: consensus of {', '.join(c.members)}" + (f", with {', '.join(sp)}" if sp else "") + broad
+        return (f"Reference: consensus of {', '.join(c.members)}" + (f", with {', '.join(sp)}" if sp else "")
+                + _broad_text(st, anchored))
     if st.consensus:
         return f"Reference: consensus of {', '.join(st.consensus)}"
+    if st.speakers:
+        return f"Reference: speaker{'s' if len(st.speakers) > 1 else ''} {', '.join(st.speakers)}" + _broad_text(st, anchored)
     if anchored and st.reference in ANCHORED_TEXT:
         return "Reference: " + ANCHORED_TEXT[st.reference]
     return "Reference: " + {"diffuse": f"diffuse field (ISO 226 + ISO 389-7) at {st.phon:g} phon",
@@ -139,6 +151,14 @@ def reference_notes(pf: ProfileFit, kept: bool = False) -> list[str]:
     frequencies (the HTML page draws it instead)."""
     st = pf.correction.settings
     out = []
+    if st.speakers:
+        c = next(iter(pf.correction.ears.values())).consensus
+        out.append(f"Speaker colouration: {c.colour_db:.2f} dB ({c.colour_how})")
+        if len(c.members) == 1:
+            out.append("Warning: with one speaker, its own colouration and the room's can't be told from your ears'.")
+        elif len(c.members) == 2:
+            out.append("Note: with two speakers the reference is their weighted mean, not a median.")
+        return out
     if not st.consensus:
         return out
     ears = pf.correction.ears
@@ -272,16 +292,28 @@ NO_GAP_NOTE = ("Warning: threshold fit on, but no profile has 150 threshold tria
                "your loudness-threshold gap: {what}.")
 
 
+def unanchored_broad_warning(st) -> str | None:
+    """A consensus or speaker reference taking its broad shape from a built-in
+    contour without the threshold fit."""
+    if st.listed and st.reference_broad in BROAD_FIELD and not st.threshold_fit:
+        return (f"Warning: the reference's broad shape is the {BROAD_FIELD[st.reference_broad]} at {st.phon:g} phon, "
+                "which comparison-only contours often don't follow; --threshold-fit anchors it at threshold.")
+    return None
+
+
 def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
     """balance: include the channel-balance line (the HTML page has it in its header instead)."""
     st = pf.correction.settings
     out = ["Speaker profile: evidence about your ears, so no correction."] if speaker else []
     if not speaker and pf.anchor_missing():
-        if st.consensus:
-            if st.consensus_broad == "diffuse":
-                out.append(NO_GAP_NOTE.format(what="the consensus keeps its median broad shape"))
+        if st.listed:
+            if st.reference_broad in BROAD_FIELD:
+                out.append(NO_GAP_NOTE.format(what=f"the {st.reference_broad} broad shape isn't anchored at threshold"))
         elif st.reference in ANCHORED_TEXT:
             out.append(NO_GAP_NOTE.format(what=f"the {st.reference} reference isn't anchored at threshold"))
+    w = None if speaker else unanchored_broad_warning(st)
+    if w:
+        out.append(w)
     note = interaural_note(pf) if balance else None
     if note:
         out.append(note)

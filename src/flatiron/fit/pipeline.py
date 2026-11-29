@@ -13,11 +13,11 @@ import numpy as np
 from flatiron.audio.biquad import PeakingFilter
 from flatiron.fit.baseline import fit_baseline, fit_shared_baseline, split
 from flatiron.fit.decompose import fit_joint_baseline, fit_shared_joint_baseline
-from flatiron.fit.consensus import EarConsensus, SplitConsensus, anchored_broad, ear_reference, shares
+from flatiron.fit.consensus import EarConsensus, SplitConsensus, builtin_broad, ear_reference, shares
 from flatiron.fit.features import BROAD, NARROW, Feature, GroupCurve, find_features, seating_step
 from flatiron.fit.filters import FilterBounds, FilterFit, fit_filters, preamp_db, response
 from flatiron.fit.features import weighted_median
-from flatiron.fit.reference import ANCHORED, CONSENSUS_PREFIX, Anchor, reference
+from flatiron.fit.reference import ANCHORED, CONSENSUS_PREFIX, SPEAKER_PREFIX, Anchor, reference
 from flatiron.model.grid import (MEASURE_HI, MEASURE_LO, interp_matrix, local_linear_smoother, log_grid,
                                  smoother_matrix)
 from flatiron.model.probit import ProbitFit
@@ -26,6 +26,9 @@ FINE_STEP_OCT = 1 / 96
 MAX_BANDS = 128  # per channel; each exporter refuses more than it can hold
 METHODS = ("features", "smooth", "match")
 BASELINES = ("robust", "joint")
+# Where a consensus or speaker reference's broad shape comes from: its own
+# members' (measured), or a built-in reference's broad part.
+REFERENCE_BROADS = ("measured", "diffuse", "free")
 # Broad lobes that aren't corrected as a whole are searched for narrow
 # features against a local smooth over this width (FWHM, octaves).
 INNER_SMOOTH_OCT = 0.5
@@ -51,7 +54,7 @@ DEFAULT_CORRECTED = corrected_default((MEASURE_LO, MEASURE_HI))
 @dataclass(frozen=True)
 class CorrectionSettings:
     max_width_oct: float = 1.0  # W: anything broader is left to the user's EQ
-    reference: str = "diffuse"  # diffuse | free | none | path to a CSV | consensus:SLUG,SLUG
+    reference: str = "diffuse"  # diffuse | free | none | path to a CSV | consensus:SLUG,SLUG | speaker:SLUG,SLUG
     phon: float = 60.0
     baseline_penalty: float = 0.1  # baseline stiffness (tuned in the simulator; 1e-3 absorbed clustered features)
     # joint: the posterior mean of the tonality under an explicit model of D
@@ -124,13 +127,18 @@ class CorrectionSettings:
     # threshold (DESIGN.md, "Threshold-anchored reference"). Changes the
     # perceptual fit too.
     threshold_fit: bool = False
-    # A consensus reference's broad shape: the members' median, or (with
-    # threshold_fit) the threshold-anchored diffuse field.
-    consensus_broad: str = "median"
+    # A consensus or speaker reference's broad shape: its members' own
+    # (measured), or the broad part of the diffuse or free reference (anchored
+    # at threshold with threshold_fit, else at phon).
+    reference_broad: str = "measured"
 
     def __post_init__(self):
         if self.reference.startswith(CONSENSUS_PREFIX) and not self.consensus:
             raise ValueError("a consensus reference needs at least one profile")
+        if self.reference.startswith(SPEAKER_PREFIX) and not self.speakers:
+            raise ValueError("a speaker reference needs at least one speaker profile")
+        if self.reference_broad not in REFERENCE_BROADS:
+            raise ValueError(f"the reference's broad shape must be one of {', '.join(REFERENCE_BROADS)}")
         if not 0 <= self.soft_width <= 2:
             raise ValueError("the soft width must be 0 to 2 SDs")
         if not 0 <= self.consensus_prior <= 10:
@@ -171,6 +179,17 @@ class CorrectionSettings:
             return ()
         return tuple(x for x in self.reference[len(CONSENSUS_PREFIX):].split(",") if x)
 
+    @property
+    def speakers(self) -> tuple[str, ...]:
+        """The speaker profiles a speaker reference is built from (empty otherwise)."""
+        if not self.reference.startswith(SPEAKER_PREFIX):
+            return ()
+        return tuple(x for x in self.reference[len(SPEAKER_PREFIX):].split(",") if x)
+
+    @property
+    def listed(self) -> tuple[str, ...]:
+        """The profiles a consensus or speaker reference is built from."""
+        return self.consensus or self.speakers
 
 @dataclass
 class EarCorrection:
@@ -194,7 +213,7 @@ class EarCorrection:
     session_trials: list[int] = field(default_factory=list)  # trials behind each of session_R
     compensation: list[PeakingFilter] = field(default_factory=list)  # tonality-preserving filters (in fit.filters)
     fixed: list[PeakingFilter] = field(default_factory=list)  # filters kept from before (incremental refit)
-    consensus: EarConsensus | None = None  # the reference, if it's a consensus
+    consensus: EarConsensus | None = None  # the reference, if it's a consensus or speakers
     baseline_sd: np.ndarray | None = None  # the joint baseline's posterior SD (None for the others)
     # With the threshold fit: the listener's loudness-threshold gap (g + δ),
     # taken out of both L and E here, so the curve shown is the measured
@@ -476,15 +495,20 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     """fixed: filters already in use (an incremental refit). The pipeline then
     runs on the corrected curve, L + fixed, and only adds filters for what's
     still significant, within the bands left over.
-    consensus: the reference, in place of a fixed one (settings.reference names it).
+    consensus: the reference, in place of a fixed one, for a consensus or speaker
+    reference (settings.reference names it).
     base: this ear's shared baseline (from ear_bases). Without it each ear has its own."""
     g = fit.grid
-    if settings.f_lo < g[0] or settings.f_hi > g[-1]:
+    lo, hi = float(g[0]), float(g[-1])
+    if consensus is not None:  # nor beyond what the reference's members cover
+        lo, hi = max(lo, float(consensus.grid[0])), min(hi, float(consensus.grid[-1]))
+    if settings.f_lo < lo or settings.f_hi > hi:
         # Nothing is corrected beyond what was measured (a narrowed measured range).
-        settings = replace(settings, f_lo=max(settings.f_lo, float(g[0])), f_hi=min(settings.f_hi, float(g[-1])))
+        settings = replace(settings, f_lo=max(settings.f_lo, lo), f_hi=min(settings.f_hi, hi))
     fixed = list(fixed or [])
-    if settings.consensus and consensus is None:
-        raise ValueError("this profile's consensus reference hasn't been computed")
+    if settings.listed and consensus is None:
+        raise ValueError("this profile's " + ("consensus" if settings.consensus else "speaker")
+                         + " reference hasn't been computed")
 
     E = reference_on(g, settings, consensus, anchor)
     cov_D = _fixed_cov(fit.cov, g, settings, anchor) if consensus is None else consensus.difference_cov(fit.cov, g)
@@ -583,15 +607,16 @@ def consensus_references(splits: dict[str, SplitConsensus], settings: Correction
                          anchor: Anchor | None = None) -> dict[str, EarConsensus]:
     """The consensus reference per ear for one profile, from the cached split
     consensus and this profile's settings (own: its index among the headphones
-    if it's one of them, with its grids). With consensus_broad "diffuse" and an
-    anchor, the broad part is the threshold-anchored diffuse field's; without
-    an anchor it stays the median (the caller warns)."""
+    if it's one of them, with its grids). With reference_broad diffuse or free,
+    the broad part is that reference's: anchored at threshold with an anchor,
+    else at the settings' phon (the caller warns)."""
     sh = shares(splits, prior_scale=settings.consensus_prior, coupling_db=settings.consensus_coupling_db,
                 window_oct=settings.speaker_window_oct, colour_db=settings.speaker_colour_db,
                 gain_sd=settings.consensus_gain_sd, f_lo=settings.f_lo, f_hi=settings.f_hi)
-    use = settings.consensus_broad == "diffuse" and anchor is not None
+    name = settings.reference_broad
     return {e: ear_reference(sc, sh.ears[e], key, None if own is None else own_grids[e], own, sh,
-                             anchored_broad(sc.grid, anchor) if use else None)
+                             None if name == "measured" else builtin_broad(sc.grid, name, settings.phon, anchor),
+                             name)
             for e, sc in splits.items()}
 
 

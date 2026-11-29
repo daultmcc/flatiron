@@ -501,6 +501,71 @@ def test_a_correction_without_its_consensus_is_refused():
         correct_ear("L", f, CorrectionSettings(reference="consensus:a"))
 
 
+# -- the speaker reference (DESIGN.md, "Speaker reference") ---------------------------
+
+def _spk(L, sd=0.3, name="s", grid=G):
+    return Source(name, grid, np.asarray(L, float), np.eye(grid.size) * sd**2, "speaker")
+
+
+def test_one_speaker_is_the_reference_itself():
+    from flatiron.fit.consensus import speaker_reference
+
+    L = bump(7000, 0.15, 6.0) + 1.5 * X  # the listener's own peak, and the speaker's tilt
+    ref = speaker_reference([_spk(L)], colour_db=1.0)
+    assert ref.kind == "speaker" and ref.G is None and ref.share is None and ref.members == ["s"]
+    assert ref.on(G) == pytest.approx(L - L.mean())
+    # Its colouration widens the reference's error bars: 0.3 dB of noise plus 1 dB.
+    assert np.sqrt(np.diag(ref.cov)) == pytest.approx(np.hypot(0.3, 1.0))
+    # A headphone with the same peak and tilt plus a peak of its own: only its own is corrected.
+    st = CorrectionSettings(reference="speaker:s", consistency=False)
+    c = correct_ear("L", _fit_of(L + OWN), st, consensus=ref)
+    h = _at(c, 5800, 7000)
+    assert h[0] < -3.0 and abs(h[1]) < 1.0
+
+
+def test_several_speakers_take_their_soft_median_and_offsets():
+    from flatiron.fit.consensus import speaker_reference
+
+    a, b = bump(7000, 0.15, 6.0), bump(7000, 0.15, 4.0) + 3.0
+    ref = speaker_reference([_spk(a, name="a"), _spk(b, name="b")], colour_db=0.5)
+    k = np.argmin(np.abs(ref.grid - 7000))
+    e = ref.on(ref.grid)
+    assert e[k] - np.median(e) == pytest.approx(5.0, abs=0.5)  # their mean, the level offset aligned away
+
+
+def test_a_speaker_reference_can_take_a_built_in_broad_shape():
+    from flatiron.fit.consensus import builtin_broad, speaker_reference
+
+    L = bump(7000, 0.15, 6.0) + 3.0 * X  # a steep tilt the room put there
+    ref = speaker_reference([_spk(L)], 1.0, lambda g: builtin_broad(g, "diffuse"), "diffuse")
+    assert ref.broad_source == "diffuse"
+    assert ref.broad == pytest.approx(builtin_broad(ref.grid, "diffuse")[0])
+    # The narrow part is still the speaker's: its 7 kHz peak is in the reference.
+    k = np.argmin(np.abs(ref.grid - 7000))
+    assert ref.narrow[k] > 3.0
+    # Neither part has the speaker's tilt.
+    assert np.ptp(ref.on(G) - reference("diffuse", G)) < 8.0 < np.ptp(L - reference("diffuse", G))
+
+
+def test_the_speakers_colouration_is_estimated_from_two():
+    from flatiron.fit.consensus import speaker_colour
+
+    rng = np.random.default_rng(0)
+    ripple = lambda: np.convolve(rng.standard_normal(G.size), np.ones(3) / np.sqrt(3), "same") * 2.0
+    two = [[_spk(ripple(), 0.1, "a"), _spk(ripple(), 0.1, "b")]]
+    assert speaker_colour([[_spk(ripple())]], 1000, 13000) is None
+    assert 0.5 < speaker_colour(two, 1000, 13000) < 3.0
+
+
+def test_settings_refuse_an_empty_speaker_list_and_an_unknown_broad_shape():
+    with pytest.raises(ValueError):
+        CorrectionSettings(reference="speaker:")
+    with pytest.raises(ValueError):
+        CorrectionSettings(reference_broad="median")
+    assert CorrectionSettings(reference="speaker:a,b").speakers == ("a", "b")
+    assert CorrectionSettings(reference="speaker:a").listed == ("a",) == CorrectionSettings(reference="consensus:a").listed
+
+
 # -- the CLI and cache ----------------------------------------------------------------
 
 @pytest.fixture
@@ -715,3 +780,36 @@ def test_profile_kinds(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert main(["profiles"]) in (0, None)
     assert "Etude 2" in capsys.readouterr().out
+
+
+def test_speaker_reference_cli(three_profiles, capsys):
+    from flatiron.cli import main
+    from flatiron.fit.run import current_fit, profile_settings
+
+    one, two, three = three_profiles
+    two.update(kind="speaker", channel="L")  # stands in for a measured speaker
+    capsys.readouterr()
+    assert main(["config", "One", "-r", "speaker:Three"]) == 1  # a headphone
+    assert "doesn't count toward a speaker reference" in capsys.readouterr().out
+    assert main(["config", "One", "-r", "speaker:Nope"]) == 1
+    assert main(["config", "Two", "-r", "speaker:Two"]) == 1  # not its own
+    assert main(["config", "One", "-r", "speaker:Two"]) == 0
+    assert "Reference: speakers Two" in capsys.readouterr().out
+    assert profile_settings(one).speakers == ("two",)
+    ec = current_fit(one).correction.ears["L"]
+    assert ec.consensus.kind == "speaker" and ec.consensus.members == ["two"]
+    assert main(["report", "One", "-H"]) == 0
+    out = capsys.readouterr().out
+    assert "Reference: speaker two" in out and "Speaker colouration: 1.00 dB (the default)" in out
+    assert "with one speaker" in out
+    assert main(["config", "One", "--speaker-colouration", "2"]) == 0  # takes the colouration
+    assert main(["config", "One", "--coupling", "2"]) == 1  # but not the consensus's options
+    assert main(["config", "One", "--reference-broad", "free"]) == 0
+    assert "broad shape is the free field at 60 phon" in capsys.readouterr().out
+    assert current_fit(one).correction.ears["L"].consensus.broad_source == "free"
+    assert main(["report", "One"]) == 0  # the page, with its reference figure
+    # Renaming the speaker carries the reference with it; deleting it is refused.
+    assert main(["profiles", "rename", "Two", "Monitor"]) == 0
+    assert profile_settings(one).reference == "speaker:monitor"
+    assert main(["profiles", "delete", "Monitor", "-y"]) == 1
+

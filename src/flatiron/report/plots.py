@@ -189,10 +189,10 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
     """The reference as used, mean removed. For a consensus: its broad median,
     the broad median plus all of the shared narrow part, and the reference
     itself (±1 SD); then how much of the narrow part is kept, k, with what it
-    came from."""
+    came from. For a speaker reference: its broad part and itself (±1 SD)."""
     t = THEMES[theme]
     x = c.consensus
-    n = 1 if x is None else 2
+    n = 1 if x is None or x.share is None else 2
     fig, axes = plt.subplots(n, 1, figsize=(8.2, 2.7 * n + 0.4), sharex=True, facecolor=t["surface"],
                              gridspec_kw={"hspace": 0.38}, squeeze=False)
     axes = axes[:, 0]
@@ -212,17 +212,21 @@ def reference_figure(c: EarCorrection, theme: str = "light") -> bytes:
         sd = np.sqrt(np.clip(np.diag(x.cov), 0, None))
         full = broad + x.narrow - shift
         ax.plot(g, broad - shift, color=t["s2"], linewidth=1.6)
-        ax.plot(g, full, color=t["s3"], linewidth=1.4, linestyle="--")
+        if x.share is not None:  # a speaker reference keeps all of its narrow part
+            ax.plot(g, full, color=t["s3"], linewidth=1.4, linestyle="--")
         ax.fill_between(g, m - shift - sd, m - shift + sd, color=t["s1"], alpha=t["band"], linewidth=0)
         ax.plot(g, m - shift, color=t["s1"], linewidth=2.2)
-        what = "broad median" if x.broad_source == "median" else "broad, diffuse at threshold"
-        ends = sorted([(m[-1] - shift, "reference ±1 SD", t["s1"]), (broad[-1] - shift, what, t["s2"]),
-                       (full[-1], "broad + all narrow", t["s3"])])
+        what = ({"diffuse": "broad, diffuse", "free": "broad, free"}.get(x.broad_source)
+                or ("broad median" if x.kind == "consensus" and len(x.members) > 1 else "broad part"))
+        if x.broad_source != "measured":
+            what += " at threshold" if c.anchor is not None else " contour"
+        ends = sorted([(m[-1] - shift, "reference ±1 SD", t["s1"]), (broad[-1] - shift, what, t["s2"])]
+                      + ([(full[-1], "broad + all narrow", t["s3"])] if x.share is not None else []))
         span = max(np.ptp(full), 4)
         for k, (y, text, col) in enumerate(ends):
-            _label_end(ax, g[-1], y, text, col, t, dy=(k - 1) * span * 0.12)
+            _label_end(ax, g[-1], y, text, col, t, dy=(k - (len(ends) - 1) / 2) * span * 0.12)
         ax.set_title("Reference contour", color=t["ink"], fontsize=10, loc="left")
-
+    if x is not None and x.share is not None:
         ax = axes[1]
         _style(ax, t, g[0], g[-1])
         sh = x.share

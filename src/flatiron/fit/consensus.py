@@ -1,7 +1,8 @@
 """Consensus across profiles (DESIGN.md, "The soft median" and "Consensus reference"): the soft median,
-how much profiles disagree, the consensus of raw curves, and the consensus
+how much profiles disagree, the consensus of raw contours, and the consensus
 reference: each member split into broad and narrow parts, and the shared
-narrow part kept only as far as it's believed to be the listener's.
+narrow part kept only as far as it's believed to be the listener's. Also the
+speaker reference (DESIGN.md, "Speaker reference"), which uses the same pieces.
 
 Statistics stay on each profile's own grid, because interpolating a fit onto a
 finer one adds points but no measurements. The consensus m itself lives on a
@@ -332,11 +333,15 @@ def estimate_colour(splits: list[SplitConsensus], f_lo: float, f_hi: float) -> f
     """A speaker's own narrow colouration, from how much two speakers' narrow
     parts differ beyond their noise (each pair's difference holds two
     colourations), pooled over pairs and ears. None with fewer than two speakers."""
+    return colour_of([(sc.grid, sc.speakers) for sc in splits], f_lo, f_hi)
+
+
+def colour_of(groups: list[tuple[np.ndarray, list[Source]]], f_lo: float, f_hi: float) -> float | None:
+    """estimate_colour, from (common grid, the speakers' narrow parts on it) per ear."""
     num = den = 0.0
-    for sc in splits:
-        inside = (sc.grid >= f_lo) & (sc.grid <= f_hi)
-        w = np.gradient(np.log2(sc.grid))[inside]
-        sp = sc.speakers
+    for grid, sp in groups:
+        inside = (grid >= f_lo) & (grid <= f_hi)
+        w = np.gradient(np.log2(grid))[inside]
         for i in range(len(sp)):
             for j in range(i + 1, len(sp)):
                 d2 = (sp[i].R - sp[j].R)[inside] ** 2
@@ -454,7 +459,12 @@ class EarConsensus:
     narrow: np.ndarray | None = None
     share: EarShare | None = None
     shares: Shares | None = None
-    broad_source: str = "median"  # or "diffuse": the threshold-anchored diffuse field's broad part
+    # Where the broad part comes from: "measured" (the members' median, or the
+    # speakers' own), or "diffuse" or "free" (that built-in reference's broad part).
+    broad_source: str = "measured"
+    kind: str = "consensus"  # or "speaker": a speaker reference (no share, no members' weights)
+    colour_db: float | None = None  # a speaker reference's colouration, and where it came from
+    colour_how: str = ""
 
     def on(self, grid: np.ndarray) -> np.ndarray:
         """The reference on a grid, its mean removed like every other reference's."""
@@ -479,12 +489,13 @@ class EarConsensus:
 
 def ear_reference(sc: SplitConsensus, share: EarShare, key: str = "", own_grid: np.ndarray | None = None,
                   own: int | None = None, all_shares: Shares | None = None,
-                  broad: tuple[np.ndarray, np.ndarray] | None = None) -> EarConsensus:
+                  broad: tuple[np.ndarray, np.ndarray] | None = None,
+                  broad_source: str = "measured") -> EarConsensus:
     """E = broad + k · narrow for one profile, with its covariance, and that
     profile's weights if it's a member (own: its index among the headphones,
     own_grid: its grid). broad: (curve, covariance) on the consensus grid in
-    place of the members' broad median (the threshold-anchored diffuse
-    field's broad part; DESIGN.md, "Threshold-anchored reference")."""
+    place of the members' broad median: a built-in reference's broad part
+    (from builtin_broad), named by broad_source."""
     k = share.k
     if broad is None:
         b_m, b_cov, cross = sc.broad.m, sc.broad.cov, sc.cross
@@ -499,13 +510,70 @@ def ear_reference(sc: SplitConsensus, share: EarShare, key: str = "", own_grid: 
             G = G + S.T @ sc.broad.G[own]
     return EarConsensus(sc.members, key, sc.grid, b_m + k * sc.narrow.m, 0.5 * (cov + cov.T),
                         sc.narrow.tau_hp, G, b_m, sc.narrow.m, share, all_shares,
-                        "median" if broad is None else "diffuse")
+                        "measured" if broad is None else broad_source)
 
 
-def anchored_broad(grid: np.ndarray, anchor) -> tuple[np.ndarray, np.ndarray]:
-    """The threshold-anchored diffuse field's broad part on the grid (split as
-    the members are), and its covariance from the gap's."""
-    from flatiron.fit.reference import anchored
+def builtin_broad(grid: np.ndarray, name: str, phon: float = 60.0, anchor=None) -> tuple[np.ndarray, np.ndarray]:
+    """A built-in reference's (diffuse or free) broad part on the grid, split as
+    the members are, and its covariance: anchored at threshold with an anchor
+    (the gap's covariance), else the contour at `phon` (no error of its own)."""
+    from flatiron.fit.reference import reference
 
     S = local_linear_smoother(grid, SPLIT_OCT, np.gradient(np.log2(grid)))
-    return S @ anchored("diffuse", grid, anchor), S @ anchor.cov_on(grid) @ S.T
+    b = S @ reference(name, grid, phon, anchor)
+    cov = np.zeros((grid.size, grid.size)) if anchor is None else S @ anchor.cov_on(grid) @ S.T
+    return b, cov
+
+
+# -- the speaker reference (DESIGN.md, "Speaker reference") ---------------------
+
+def speaker_reference(speakers: list[Source], colour_db: float | None = None, broad=None,
+                      broad_source: str = "measured", f_lo: float = 1000.0, f_hi: float = 13000.0,
+                      colour_how: str = "") -> EarConsensus:
+    """One ear's speaker reference: the speakers' loudness contours as E, each
+    with its own narrow colouration (SD colour_db, correlated over 1/12 octave)
+    added to its covariance. One speaker: its contour itself. Several: their
+    soft median with offsets, as a consensus's broad part is taken. broad: a
+    function grid -> (curve, covariance), a built-in reference's broad part,
+    in place of the speakers' own; their narrow parts (or median) then go on
+    top of it. colour_db None: the default (the caller estimates it from two
+    or more speakers, both ears pooled, with colour_of)."""
+    colour = SPEAKER_COLOUR_DB if colour_db is None else colour_db
+    srcs = [replace(s, cov=s.cov + _colour_cov(s.grid, colour)) for s in speakers]
+    if broad is None:
+        if len(srcs) == 1:
+            grid, m, cov = srcs[0].grid, srcs[0].R, srcs[0].cov
+        else:
+            sm = raw_consensus(srcs)
+            grid, m, cov = sm.grid, sm.m, sm.cov
+        S = local_linear_smoother(grid, SPLIT_OCT, np.gradient(np.log2(grid)))
+        b, n = S @ m, m - S @ m
+    else:
+        narrow = [split_parts(s)[2] for s in srcs]
+        if len(narrow) == 1:
+            grid, n, cov_n = narrow[0].grid, narrow[0].R, narrow[0].cov
+        else:
+            sm = consensus_of(narrow)
+            grid, n, cov_n = sm.grid, sm.m, sm.cov
+        b, cov_b = broad(grid)
+        m, cov = b + n, cov_n + cov_b
+    return EarConsensus([s.label for s in speakers], "+".join(s.label for s in speakers), grid, m,
+                        0.5 * (cov + cov.T), 0.0, None, b, n, None, None, broad_source, "speaker",
+                        colour, colour_how or ("set" if colour_db is not None else "the default"))
+
+
+def speaker_colour(per_ear: list[list[Source]], f_lo: float, f_hi: float) -> float | None:
+    """The speakers' colouration estimated from how their narrow parts differ
+    (colour_of), from each ear's speaker fits. None with fewer than two."""
+    groups = []
+    for speakers in per_ear:
+        if len(speakers) < 2:
+            return None
+        common = common_grid([s.grid for s in speakers])
+        parts = []
+        for s in speakers:
+            n = split_parts(s)[2]
+            A = interp_matrix(s.grid, common)
+            parts.append(Source(s.label, common, A @ n.R, A @ n.cov @ A.T, "speaker"))
+        groups.append((common, parts))
+    return colour_of(groups, f_lo, f_hi)

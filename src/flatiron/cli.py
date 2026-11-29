@@ -491,8 +491,8 @@ def _named(name: str):
 
 
 def _references_to(prof):
-    """Other profiles of the same listener that use this one (consensus,
-    pooling), and the ones this one uses."""
+    """Other profiles of the same listener that use this one (a consensus or
+    speaker reference, pooling), and the ones this one uses."""
     from flatiron.fit.run import profile_settings
     from flatiron.session.store import Profile
 
@@ -500,7 +500,7 @@ def _references_to(prof):
 
     def uses(p):
         st = profile_settings(p)
-        return set(st.consensus or ()) | set(p.read().get("pool") or ())
+        return set(st.listed) | set(p.read().get("pool") or ())
 
     users = [p.read()["label"] for p in Profile.all(root) if p.slug != prof.slug and prof.slug in uses(p)]
     used = sorted(uses(prof) - {prof.slug})
@@ -509,11 +509,11 @@ def _references_to(prof):
 
 def _rename_references(root, old: str, new: str) -> list[str]:
     """Point every reference to profile slug `old` among the listener's
-    profiles (consensus, pooling, session selection) at `new`. The
+    profiles (consensus or speaker reference, pooling, session selection) at `new`. The
     labels of the other profiles changed."""
     import copy
 
-    from flatiron.fit.pipeline import CONSENSUS_PREFIX
+    from flatiron.fit.pipeline import CONSENSUS_PREFIX, SPEAKER_PREFIX
     from flatiron.session.store import Profile
 
     sub = lambda xs: [new if x == old else x for x in xs]
@@ -523,8 +523,9 @@ def _rename_references(root, old: str, new: str) -> list[str]:
         e = copy.deepcopy(d)
         st = e.get("settings") or {}
         ref = st.get("reference")
-        if isinstance(ref, str) and ref.startswith(CONSENSUS_PREFIX):
-            st["reference"] = CONSENSUS_PREFIX + ",".join(sub(ref[len(CONSENSUS_PREFIX):].split(",")))
+        for prefix in (CONSENSUS_PREFIX, SPEAKER_PREFIX):
+            if isinstance(ref, str) and ref.startswith(prefix):
+                st["reference"] = prefix + ",".join(sub(ref[len(prefix):].split(",")))
         for holder, k in ((e, "pool"), (e, "sessions_used")):
             if holder.get(k):
                 holder[k] = sub(holder[k])
@@ -619,7 +620,7 @@ def cmd_profiles(args):
     if action == "delete":
         users, _ = _references_to(prof)
         if users:
-            print(f"Not deleted: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus or "
+            print(f"Not deleted: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (a reference or "
                   "pooled sessions). Change their settings first.")
             return 1
         n_s, n_t = len(prof.sessions()), _trial_count([prof])
@@ -644,10 +645,10 @@ def cmd_profiles(args):
         users, used = _references_to(prof)
         if users or used:
             if users:
-                print(f"Not moved: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus or "
+                print(f"Not moved: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (a reference or "
                       "pooled sessions). Change their settings first.")
             if used:
-                print(f"Not moved: it uses {', '.join(used)} (consensus or pooled sessions), which stay "
+                print(f"Not moved: it uses {', '.join(used)} (a reference or pooled sessions), which stay "
                       f"with {listener.slug!r}. Reset those settings first (flatiron config NAME --reset ...).")
             return 1
         to.ensure()
@@ -855,8 +856,8 @@ SPEAKER_FIELDS = ("speaker_window_oct", "speaker_colour_db", "consensus_gain_sd"
 FIT_OPTIONS = [
     (("-w", "--width"), "max_width_oct", dict(type=float, help="max feature width W in octaves (1/3 to 2)")),
     (("-r", "--reference"), "reference",
-     dict(help="diffuse (default: diffuse field), free (frontal free field), none, a CSV of freq_hz,db, or consensus:A,B,C for the loudness contours of those "
-               "profiles (this one only if listed)")),
+     dict(help="diffuse (default: diffuse field), free (frontal free field), none, a CSV of freq_hz,db, consensus:A,B,C for the loudness contours of those "
+               "profiles (this one only if listed), or speaker:A[,B] for those speaker profiles' contours")),
     (("--consensus-prior",), "consensus_prior",
      dict(type=float, help="with a consensus reference: scale on the prior SD of your own narrow structure (0.5 dB "
                            "below 3 kHz rising to 3 dB above 6 kHz), 0 to 10. Larger keeps more of what the "
@@ -869,8 +870,8 @@ FIT_OPTIONS = [
                            "narrow structure is compared with the headphones'")),
     (("--speaker-colouration",), "speaker_colour_db",
      dict(type=_auto_float, metavar="DB|auto",
-          help="with speakers in the consensus: SD of a speaker's own narrow colouration (dB, 0 to 6). auto (the "
-               "default): estimated from two or more speakers, else 1 dB"), AUTO),
+          help="with speakers in the consensus, or a speaker reference: SD of a speaker's own narrow colouration "
+               "(dB, 0 to 6). auto (the default): estimated from two or more speakers, else 1 dB"), AUTO),
     (("--gain-sd",), "consensus_gain_sd",
      dict(type=_auto_float, metavar="SD|auto",
           help="with speakers in the consensus: how far the headphones-only share may be off, as an SD (0.05 to 2). "
@@ -887,10 +888,10 @@ FIT_OPTIONS = [
      dict(action=argparse.BooleanOptionalAction,
           help="use threshold sessions in the fit, through your loudness-threshold gap (fitted across your "
                "profiles), and anchor the diffuse and free references at threshold (ISO 389-7; default off)")),
-    (("--consensus-broad",), "consensus_broad",
-     dict(choices=("median", "diffuse"),
-          help="a consensus reference's broad shape: the members' median (default), or the "
-               "threshold-anchored diffuse field (needs --threshold-fit)")),
+    (("--reference-broad",), "reference_broad",
+     dict(choices=("measured", "diffuse", "free"),
+          help="a consensus or speaker reference's broad shape: measured (default), its profiles' own; or the "
+               "diffuse or free reference's (anchored at threshold with --threshold-fit, else at --phon)")),
     (("--phon",), "phon", dict(type=float, help="listening level assumed by the reference")),
     (("-k", "--k-narrow"), "k", dict(type=float, help="significance for narrow features (SDs)")),
     (("--k-broad",), "k_broad", dict(type=float, help="significance for broad features (SDs)")),
@@ -1184,9 +1185,10 @@ def _anchor_notes(prof, st) -> list[str]:
     from flatiron.fit.gap import listener_gap
 
     out = []
-    if st.consensus:
-        if st.consensus_broad == "diffuse" and listener_gap(prof.dir.parent.parent) is None:
-            out.append("Warning: " + NO_GAP.format(what="the consensus keeps its median broad shape"))
+    if st.listed:
+        if st.reference_broad in ANCHORED and listener_gap(prof.dir.parent.parent) is None:
+            out.append("Warning: " + NO_GAP.format(what=f"the {st.reference_broad} broad shape isn't anchored at "
+                                                        "threshold"))
     elif st.reference not in ANCHORED:
         out.append(f"Note: the {st.reference!r} reference isn't anchored at threshold (only diffuse and free are).")
     elif listener_gap(prof.dir.parent.parent) is None:
@@ -1233,7 +1235,7 @@ def _config_profile(args, reset):
     from dataclasses import replace
 
     from flatiron.fit.pipeline import CorrectionSettings
-    from flatiron.fit.reference import CONSENSUS_PREFIX, reference
+    from flatiron.fit.reference import CONSENSUS_PREFIX, SPEAKER_PREFIX, reference
     from flatiron.fit.run import (checkpoint, default_settings, profile_settings, set_checkpoint,
                                   set_profile_settings)
     from flatiron.session.store import listener_of
@@ -1319,15 +1321,17 @@ def _config_profile(args, reset):
         else:
             changes[f] = conv[0][0](v) if conv else v
 
-    if str(changes.get("reference", "")).startswith(CONSENSUS_PREFIX):
-        members = _slug_list(NAMES[0](changes["reference"][len(CONSENSUS_PREFIX):]), "consensus", prof.dir.parent.parent)
-        if members is None:
-            return 1
-        if not members:
-            print("A consensus needs at least one profile (nothing changed).")
-            return 1
-        changes["reference"] = CONSENSUS_PREFIX + ",".join(members)
-    elif "reference" in changes and changes["reference"] not in ("free", "diffuse", "none"):
+    for prefix, what in ((CONSENSUS_PREFIX, "consensus"), (SPEAKER_PREFIX, "speaker reference")):
+        if str(changes.get("reference", "")).startswith(prefix):
+            members = _slug_list(NAMES[0](changes["reference"][len(prefix):]), what, prof.dir.parent.parent)
+            if members is None:
+                return 1
+            if not members:
+                print(f"A {what} needs at least one profile (nothing changed).")
+                return 1
+            changes["reference"] = prefix + ",".join(members)
+    if ("reference" in changes and changes["reference"] not in ("free", "diffuse", "none")
+            and not changes["reference"].startswith((CONSENSUS_PREFIX, SPEAKER_PREFIX))):
         from pathlib import Path
 
         changes["reference"] = str(Path(changes["reference"]).expanduser().resolve())
@@ -1341,7 +1345,7 @@ def _config_profile(args, reset):
             return 1
     try:
         new = replace(old, **changes)
-        if not new.consensus:
+        if not new.listed:
             reference(new.reference, [1000.0], new.phon)
     except (ValueError, FileNotFoundError) as e:
         print(e)
@@ -1352,12 +1356,9 @@ def _config_profile(args, reset):
     if args.smooth_oct is not None and new.method != "smooth":
         print("--smooth-width only applies with --method smooth (nothing changed).")
         return 1
-    if new.consensus_broad == "diffuse" and not new.threshold_fit:
-        print("--consensus-broad diffuse needs --threshold-fit"
-              + (": set --consensus-broad median first" if args.threshold_fit is False else "")
-              + " (nothing changed).")
-        return 1
     given = [f for f in CONSENSUS_FIELDS if getattr(args, f) is not None]
+    if given and new.speakers and given == ["speaker_colour_db"]:
+        given = []  # a speaker reference takes the colouration too
     if given and not new.consensus:
         print("--consensus-prior, --coupling, --speaker-window, --speaker-colouration and --gain-sd only apply with a "
               "consensus reference (nothing changed).")
@@ -1374,10 +1375,11 @@ def _config_profile(args, reset):
     if "reference" in changes:
         # Checked here too, so a bad list never gets saved. Only when one's being
         # set: --reset sessions has to work on a profile pooling has put in conflict.
-        from flatiron.fit.run import consensus_members
+        from flatiron.fit.run import consensus_members, speaker_members
 
         try:
             consensus_members(prof, new)
+            speaker_members(prof, new)
         except ValueError as e:
             print(f"{e} (nothing changed)")
             return 1
@@ -1401,7 +1403,18 @@ def _config_profile(args, reset):
             print("Warning: a single headphone's contour, not a consensus.")
         elif len(heads) == 2:
             print("Warning: with two headphones the consensus is their weighted mean, not a median.")
-    if new.threshold_fit and (changes.keys() & {"threshold_fit", "reference", "consensus_broad"}):
+    if "reference" in changes and new.speakers and new.reference != old.reference:
+        from flatiron.session.store import Profile
+
+        root = prof.dir.parent.parent
+        print("Reference: speakers " + ", ".join(Profile(s, root).read()["label"] for s in new.speakers))
+    if changes.keys() & {"threshold_fit", "reference", "reference_broad", "phon"}:
+        from flatiron.report.html import unanchored_broad_warning
+
+        w = unanchored_broad_warning(new)
+        if w:
+            print(w)
+    if new.threshold_fit and (changes.keys() & {"threshold_fit", "reference", "reference_broad"}):
         for w in _anchor_notes(prof, new):
             print(w)
     if selection is not None:
@@ -1425,11 +1438,14 @@ def _config_profile(args, reset):
         mark = "*" if _show(st, f) != _show(default, f) else " "
         dflt = "" if mark == " " else f"   (default {_show(default, f)})"
         unused = ("   (unused without --method smooth)" if f == "smooth_oct" and st.method != "smooth" else
-                  "   (unused without a consensus reference)" if f in CONSENSUS_FIELDS and not st.consensus else
+                  "   (unused without a consensus reference)" if f in CONSENSUS_FIELDS and not st.consensus
+                  and not (f == "speaker_colour_db" and st.speakers) else
                   "   (unused without a speaker in the consensus)" if f in SPEAKER_FIELDS
-                  and not _consensus_speakers(st, prof.dir.parent.parent) else
+                  and not _consensus_speakers(st, prof.dir.parent.parent)
+                  and not (f == "speaker_colour_db" and st.speakers) else
                   "   (unused with --threshold-fit)" if f == "phon" and st.threshold_fit and st.reference in ANCHORED
-                  else "   (unused without a consensus reference)" if f == "consensus_broad" and not st.consensus
+                  else "   (unused without a consensus or speaker reference)" if f == "reference_broad"
+                  and not st.listed
                   else "")
         print(f"  {mark} {_option_name(flags):20} {_show(st, f)}{dflt}{unused}")
     own = prof.measured_override
@@ -1534,9 +1550,10 @@ def _compare_references(spec: str | None, threshold: bool) -> dict | None:
             label = names[name][threshold]
             out[label] = ((lambda n: lambda f: threshold_sensitivity(n, f))(name) if threshold
                           else (lambda n: lambda f: reference(n, f))(name))
-        elif name == "none" or name.startswith(CONSENSUS_PREFIX.rstrip(":")):
+        elif name == "none" or name.startswith((CONSENSUS_PREFIX.rstrip(":"), "speaker")):
             print(f"-r {name}: compare draws diffuse, free or a CSV file (contours are always shown "
-                  "against flat; a consensus is a profile's own, see: flatiron report).")
+                  "against flat; a consensus is a profile's own, see: flatiron report; a speaker can be "
+                  "compared as one of the profiles).")
             return None
         else:
             path = Path(name).expanduser()
