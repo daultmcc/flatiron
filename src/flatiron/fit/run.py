@@ -432,7 +432,7 @@ def perceptual_fits(profile: Profile, session_ids: list[str] | None = None,
     depends only on the trials (its sessions and pooling) and the listener's
     noise, not on the settings. With the balance prior on (the profile's
     `balance` setting), the two ears' curves are fitted together, each with
-    the seating spread of its own fit. A consensus or veto member uses its
+    the seating spread of its own fit. A consensus member uses its
     own setting. thresholds: use the threshold sessions (None: as the
     `threshold_fit` setting says; False: the loudness-only fit)."""
     sessions = select_sessions(profile, session_ids)
@@ -514,7 +514,7 @@ def shares_trials(a: Profile, b: Profile) -> bool:
 
 def _listed_profiles(profile: Profile, slugs, what: str, option: str,
                      kinds: tuple[str, ...] = KINDS_VOTING) -> list[Profile]:
-    """The profiles listed for a consensus or a veto, checked. Profiles that
+    """The profiles listed for a consensus, checked. Profiles that
     share trials through pooling can't be used together: pooling means the same
     headphones measured again, and these need different ones."""
     root = profile.dir.parent.parent
@@ -544,13 +544,6 @@ def consensus_members(profile: Profile, st: CorrectionSettings) -> list[Profile]
         raise ValueError("A consensus needs at least one headphone: speakers only decide how much of the "
                          "headphones' shared narrow structure is kept.")
     return out
-
-
-def veto_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
-    """The other profiles voting. This profile always votes as well, whether or
-    not it's listed: the rule means "does the median headphone, this one
-    included, have it", and two others alone have no majority."""
-    return [p for p in _listed_profiles(profile, st.veto, "veto", "--veto none") if p.slug != profile.slug]
 
 
 def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, ProbitFit],
@@ -617,14 +610,6 @@ def pinned_fits(profile: Profile, fits: dict[str, ProbitFit], force: bool = Fals
     return {e: replace(f, L=f.L - a.curve(f.grid), cov=f.cov + a.cov_on(f.grid)) for e, f in fits.items()}
 
 
-def ear_voters(profile: Profile, st: CorrectionSettings,
-               on_fit: Callable[[], None] | None = None) -> dict[str, list[tuple[str, ProbitFit]]]:
-    """Per ear, the other profiles' fits for --veto."""
-    others = [(p.read()["label"], perceptual_fits(p, profile_session_ids(p), on_fit)[0])
-              for p in veto_members(profile, st)]
-    return {e: [(label, fits[e]) for label, fits in others] for e in EARS}
-
-
 def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSettings(),
                 session_ids: list[str] | None = None,
                 fixed: dict[str, list[PeakingFilter]] | None = None,
@@ -642,8 +627,7 @@ def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSetti
         gap = listener_gap(profile.dir.parent.parent, on_fit)
         anchor = Anchor.of(gap, profile.slug) if gap is not None else None
     consensus = ear_consensus(profile, settings, fits, keys, on_fit, anchor) if settings.consensus else None
-    voters = ear_voters(profile, settings, on_fit) if settings.veto else None
-    corr = correct(fits, settings, fixed, consensus, voters, anchor)
+    corr = correct(fits, settings, fixed, consensus, anchor)
     return ProfileFit(corr, fits, sessions, {e: f.groups for e, f in fits.items()},
                       [p.read()["label"] for p in pooled_profiles(profile)], gap)
 

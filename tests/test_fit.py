@@ -547,7 +547,7 @@ def test_none_is_not_a_profile_name(tmp_path, monkeypatch, capsys):
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    with pytest.raises(ValueError, match="veto none"):
+    with pytest.raises(ValueError, match="reserved"):
         Profile.open("None")
     assert main(["measure", "none", "--new", "--dry-run"]) == 1
     assert "can't be a profile name" in capsys.readouterr().out and not Profile.all()
@@ -692,9 +692,8 @@ def test_band_limit_follows_the_largest_exporter():
         CorrectionSettings(bands=129)
 
 
-def test_soft_rejection_and_the_soft_veto_are_on_by_default():
-    st = CorrectionSettings()
-    assert st.soft_width == 0.5 and st.veto_softness == 0.1
+def test_soft_rejection_is_on_by_default():
+    assert CorrectionSettings().soft_width == 0.5
 
 
 # -- the listener's noise, shared by every profile ----------------------------

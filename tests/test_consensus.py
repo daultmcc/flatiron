@@ -8,11 +8,8 @@ from flatiron.fit.consensus import (GAIN_SD_RANGE, SplitConsensus, Source, conse
                                     estimate_colour, estimate_tau_hp, raw_consensus, shares, soft_median,
                                     split_consensus, split_parts)
 from flatiron.fit.filters import response
-from flatiron.fit.features import find_features
 from flatiron.fit.pipeline import CorrectionSettings, consensus_references, correct_ear
 from flatiron.fit.reference import reference
-from flatiron.fit.veto import (Candidate, correction, correction_rule, judge, judge_soft, moved_share, overlap_share,
-                               overlaps, soft_correction)
 from flatiron.model.grid import common_grid, interp_matrix, log_grid
 from flatiron.model.probit import ProbitFit
 
@@ -28,126 +25,6 @@ def src(R, sd=0.05, name="p", grid=G):
     return Source(name, grid, np.asarray(R, float), np.eye(grid.size) * sd**2)
 
 
-# -- the veto rule: the table in DESIGN.md, "Veto against other profiles" -----------------------
-
-def _feature(height, fc=7000.0, width=0.2, label="x"):
-    return Candidate(label, fc, width, float(height)) if height else None
-
-
-def _judged(*heights, fc=float(G[np.argmin(np.abs(G - 7000))]), width=0.2):
-    """Feature heights, this profile's first, at one place on the grid."""
-    own = Candidate("own", fc, width, float(heights[0]))
-    voters = {f"v{n}": [Candidate(f"v{n}", fc, width, float(h))] if h else [] for n, h in enumerate(heights[1:])}
-    return own, judge(own, voters)
-
-
-def _corrected_height(r, own):
-    x = np.log2(G)
-    k = np.argmin(np.abs(G - own.fc))
-    width = own.width_oct / 2.355
-    R = own.height_db * np.exp(-0.5 * ((x - np.log2(own.fc)) / width) ** 2)
-    return correction(R, x, slice(0, G.size), r, np.sign(own.height_db), 1.0, 1.5)[k]
-
-
-@pytest.mark.parametrize("heights,median,left", [
-    ((8, 8, 8), "own", 0),  # in every headphone, the same height
-    ((8, 0, 0), None, -8),  # only in this one
-    ((8, 8, 0), "own", 0),  # in this one and one other
-    ((8, 6, 6), 6, -2),  # taller here
-    ((4, 8, 8), 8, 0),  # shorter here: no boost, at the same place
-    ((-8, -6, -6), -6, 2),  # the mirror image for a dip
-    ((-8, 0, 0), None, 8),
-])
-def test_veto_rule(heights, median, left):
-    own, r = _judged(*heights)
-    if median == "own":
-        assert r.median is own
-    elif median is None:
-        assert r.median is None
-    else:
-        assert r.median.height_db == pytest.approx(median) and not r.moved
-    if r.median is not own:
-        assert _corrected_height(r, own) == pytest.approx(left, abs=1e-6)
-
-
-def test_opposite_sign_in_the_others_counts_as_nothing():
-    """A neighbouring dip isn't evidence against this peak."""
-    own, r = _judged(5, -3, -3)
-    assert r.median is None and all(not c.present for c in r.candidates[1:])
-
-
-def test_two_profiles_have_no_majority_so_the_median_is_their_average():
-    own, r = _judged(8, 0)
-    assert r.median.height_db == pytest.approx(4) and _corrected_height(r, own) == pytest.approx(-4)
-    own, r = _judged(8, 6)
-    assert r.median.height_db == pytest.approx(7)
-
-
-def test_overlap_is_of_half_height_widths():
-    assert overlaps(7000, 0.2, 7000 * 2**0.19, 0.2)
-    assert not overlaps(7000, 0.2, 7000 * 2**0.21, 0.2)
-    # So a peak close to, but clear of, this one doesn't count for it.
-    own = Candidate("own", 7000.0, 0.2, 6.0)
-    assert judge(own, {"a": [Candidate("a", 7000 * 2**0.3, 0.2, 6.0)], "b": []}).median is None
-
-
-def test_the_tallest_overlapping_same_sign_feature_is_the_voters():
-    own = Candidate("own", 7000.0, 0.3, 6.0)
-    a = [Candidate("a", 6800.0, 0.2, 2.0), Candidate("a", 7300.0, 0.2, 5.0), Candidate("a", 7100.0, 0.2, -9.0)]
-    assert judge(own, {"a": a, "b": []}).candidates[1].height_db == 5.0
-
-
-def test_a_peak_between_two_others_is_not_taken_for_their_median():
-    """Independent medians of frequency would return this peak's own frequency."""
-    own = Candidate("own", 8200.0, 0.32, 7.4)
-    r = judge(own, {"a": [Candidate("a", 7060.0, 0.18, 5.4)], "b": [Candidate("b", 7160.0, 0.13, 3.7)]})
-    assert r.median is not None and r.median.label in ("a", "b") and r.moved
-
-
-def test_a_real_candidate_is_chosen_not_a_mix_of_them():
-    own = Candidate("own", 7000.0, 0.3, 8.0)
-    a, b = Candidate("a", 7300.0, 0.2, 5.0), Candidate("b", 6800.0, 0.25, 6.0)
-    assert judge(own, {"a": [a], "b": [b]}).median in (own, a, b)
-
-
-def test_a_move_imports_only_up_to_the_limit_and_a_same_place_median_imports_nothing():
-    x = np.log2(G)
-    own = Candidate("own", 8200.0, 0.2, 7.0)
-    R = own.height_db * np.exp(-0.5 * ((x - np.log2(8200)) / (0.2 / 2.355)) ** 2)
-    span = slice(0, G.size)
-    moved = judge(own, {"a": [Candidate("a", 7000.0, 0.2, 6.0)], "b": [Candidate("b", 7000.0, 0.2, 6.0)]})
-    moved.median = Candidate("a", 7000.0, 0.2, 6.0)
-    moved.moved = True
-    for limit in (0.0, 1.5, 3.0):
-        c = correction(R, x, span, moved, 1.0, 1.0, limit)
-        assert c.max() == pytest.approx(limit, abs=1e-6)
-        assert c[np.argmin(np.abs(G - 8200))] < -5.0
-    moved.moved = False
-    assert correction(R, x, span, moved, 1.0, 1.0, 3.0).max() == pytest.approx(0.0, abs=1e-6)
-
-
-def test_the_limit_is_on_the_net_boost_so_it_does_not_cut_what_the_headphone_has():
-    """With energy of its own at the median feature's place, this headphone
-    needs no boost there and shouldn't lose that energy."""
-    x = np.log2(G)
-    at_7k = 6.0 * np.exp(-0.5 * ((x - np.log2(7000)) / (0.2 / 2.355)) ** 2)
-    R = at_7k + 7.0 * np.exp(-0.5 * ((x - np.log2(8200)) / (0.2 / 2.355)) ** 2)
-    own = Candidate("own", 8200.0, 0.3, 7.0)
-    r = judge(own, {"a": [], "b": []})
-    r.median, r.moved = Candidate("a", 7000.0, 0.2, 6.0), True
-    c = correction(R, x, slice(0, G.size), r, 1.0, 1.0, 1.5)
-    assert abs(c[np.argmin(np.abs(G - 7000))]) < 0.5
-    assert c[np.argmin(np.abs(G - 8200))] < -5.0
-
-
-# -- the pointwise rule ----------------------------------------------------------
-
-@pytest.mark.parametrize("R,m,want", [(6, 0, -6), (6, 6, 0), (9, 6, -3), (0, 6, 0), (-5, 0, 5), (6, -2, -6),
-                                      (-5, -5, 0), (-7, -5, 2), (-5, 2, 5)])
-def test_pointwise_rule(R, m, want):
-    assert correction_rule(R, m) == pytest.approx(want)
-
-
 # -- soft median -----------------------------------------------------------------
 
 def test_the_worked_values_in_the_design():
@@ -159,8 +36,6 @@ def test_the_worked_values_in_the_design():
     one = soft_median([src(peak), src(flat), src(flat)], common, 1.0).on(G)[0][k]
     two = soft_median([src(peak), src(peak), src(flat)], common, 1.0).on(G)[0][k]
     assert one == pytest.approx(0.6, abs=0.25) and two == pytest.approx(5.4, abs=0.25)
-    assert correction_rule(6.0, one) == pytest.approx(-5.4, abs=0.25)
-    assert correction_rule(6.0, two) == pytest.approx(-0.6, abs=0.25)
 
 
 def test_two_sources_give_their_precision_weighted_mean():
@@ -513,7 +388,7 @@ def _reference(fits, own=None, st=CorrectionSettings()):
     return consensus_references({"L": sc}, st, "", own, None if own is None else {"L": fits[own].grid})["L"]
 
 
-def _corrected(curves, i=0, consensus=None, veto=False, **settings):
+def _corrected(curves, i=0, consensus=None, **settings):
     """consensus: None for a fixed flat reference, "all" or "others"."""
     fits = [_fit_of(L) for L in curves]
     st = dict(reference="none", consistency=False)
@@ -522,11 +397,7 @@ def _corrected(curves, i=0, consensus=None, veto=False, **settings):
         members = fits if consensus == "all" else [f for n, f in enumerate(fits) if n != i]
         st["reference"] = "consensus:" + ",".join(f"h{n}" for n in range(len(members)))
         ref = _reference(members, i if consensus == "all" else None, CorrectionSettings(**{**st, **settings}))
-    voters = None
-    if veto:
-        voters = [(f"h{n}", f) for n, f in enumerate(fits) if n != i]
-        st["veto"] = tuple(v[0] for v in voters)
-    return correct_ear("L", fits[i], CorrectionSettings(**{**st, **settings}), consensus=ref, voters=voters)
+    return correct_ear("L", fits[i], CorrectionSettings(**{**st, **settings}), consensus=ref)
 
 
 OWN, SHARED = bump(5800, 0.2, 5.0), bump(7500, 0.2, 6.0)
@@ -536,81 +407,23 @@ def _at(c, *freqs):
     return response(c.added, np.array(freqs, float))
 
 
-@pytest.fixture(params=["feature", "pointwise"])
-def mode(request):
-    return request.param
-
-
-def test_veto_removes_a_peak_only_this_headphone_has_and_keeps_a_shared_one(mode):
-    h = _at(_corrected([OWN + SHARED, SHARED, SHARED], veto=True, veto_mode=mode), 5800, 7500)
-    assert h[0] < -3.0 and abs(h[1]) < 1.0
-    # Without the veto both go.
+def test_a_fixed_reference_corrects_every_peak():
     h = _at(_corrected([OWN + SHARED, SHARED, SHARED]), 5800, 7500)
     assert h[0] < -3.0 and h[1] < -3.0
 
 
-def test_veto_gives_a_headphone_without_the_peak_nothing_to_remove(mode):
-    h = _at(_corrected([OWN + SHARED, SHARED, SHARED], i=1, veto=True, veto_mode=mode), 5800, 7500)
-    assert abs(h[0]) < 1.0 and abs(h[1]) < 1.0
-
-
-def test_veto_trims_a_taller_peak_to_the_shared_height(mode):
-    c = _corrected([bump(7500, 0.2, 9.0), bump(7500, 0.2, 6.0), bump(7500, 0.2, 6.0)], veto=True, veto_mode=mode)
-    assert _at(c, 7500)[0] == pytest.approx(-3.0, abs=1.0)
-
-
-def test_a_lobe_merged_with_a_shared_peak_is_corrected_only_for_its_own_part(mode):
-    """One number can't do this: the two parts need different shares."""
-    near = bump(6000, 0.2, 6.0)
-    shared = bump(7000, 0.2, 6.0)
-    h = _at(_corrected([near + shared, shared, shared], veto=True, veto_mode=mode), 6000, 7000)
-    assert h[0] < -3.0 and abs(h[1]) < 2.0
-
-
-def test_veto_moves_a_peak_only_as_far_as_its_limit():
-    """An 8.2 kHz peak where the others have one at 7 kHz, overlapping."""
-    here, there = bump(8000, 0.3, 7.0), bump(7000, 0.3, 6.0)
-    for limit in (0.0, 1.5):
-        c = _corrected([here, there, there], veto=True, veto_import_db=limit)
-        f = next(x for x in c.features if x.veto is not None)
-        assert f.veto.moved and f.veto.median.fc == pytest.approx(7000, rel=0.03)
-        assert _at(c, 8000)[0] < -3.0
-    # Tonality compensation accounts for what's above zero here.
-    assert _at(_corrected([here, there, there], veto=True, veto_import_db=0.0), 7000)[0] < 1.5
-
-
-def test_voters_and_members_may_be_on_other_grids(mode):
+def test_members_may_be_on_other_grids():
     """Refined grids differ between profiles, with this one in the consensus."""
     fine = log_grid(step_oct=1 / 32)
     on = lambda g, L: ProbitFit(g, L, np.eye(g.size) * 0.09, 1.0, 0.5, 0.02, 600, 0.0, True)
     own = on(G, bump(5800, 0.2, 5.0) + bump(7500, 0.2, 6.0))
     a, b = on(fine, bump(7500, 0.2, 6.0, fine)), on(G, bump(7500, 0.2, 6.0))
-    st = CorrectionSettings(reference="consensus:o,a,b", consistency=False, veto=("a", "b"), veto_mode=mode)
+    st = CorrectionSettings(reference="consensus:o,a,b", consistency=False)
     sc = split_consensus([Source(n, f.grid, f.L, f.cov) for n, f in zip("oab", (own, a, b))])
     ref = consensus_references({"L": sc}, st, "", 0, {"L": own.grid})["L"]
-    c = correct_ear("L", own, st, consensus=ref, voters=[("a", a), ("b", b)])
+    c = correct_ear("L", own, st, consensus=ref)
     h = _at(c, 5800, 7500)
     assert h[0] < -2.0 and abs(h[1]) < 1.5
-
-
-def test_an_undetected_lobe_still_counts_for_a_voter():
-    """A 2 dB bump that isn't significant at this noise isn't nothing."""
-    from flatiron.fit.pipeline import voter_candidates
-
-    f = _fit_of(bump(7000, 0.2, 2.0), sd=1.5)
-    got = voter_candidates("v", f, CorrectionSettings(reference="none", consistency=False), None)
-    assert any(abs(np.log2(c.fc / 7000)) < 0.1 and c.height_db > 1.0 for c in got)
-
-
-def test_veto_applies_to_broad_features_with_broad_on_and_not_to_kept_tonality():
-    a = bump(3500, 0.8, 6.0)
-    kept = _corrected([a, a, a], veto=True)
-    assert all(x.veto is None for x in kept.features if x.kind == "broad")
-    broad = _corrected([a, a, a], veto=True, preserve_tonality=False)
-    assert any(x.veto is not None for x in broad.features if x.kind == "broad")
-    assert abs(_at(broad, 3500)[0]) < 1.0
-    alone = _corrected([a, np.zeros(G.size), np.zeros(G.size)], veto=True, preserve_tonality=False)
-    assert _at(alone, 3500)[0] < -3.0
 
 
 def test_a_consensus_replaces_the_reference():
@@ -637,9 +450,9 @@ def test_a_profile_is_only_in_its_consensus_if_listed():
     assert _corrected([shape, np.zeros(G.size), np.zeros(G.size)], consensus="all").consensus.G is not None
 
 
-def test_veto_and_consensus_work_with_broad_on(mode):
+def test_a_consensus_works_with_broad_on():
     a = bump(3500, 0.8, 5.0)
-    c = _corrected([a + OWN, a, np.zeros(G.size)], consensus="all", veto=True, veto_mode=mode, preserve_tonality=False)
+    c = _corrected([a + OWN, a, np.zeros(G.size)], consensus="all", preserve_tonality=False)
     assert _at(c, 5800)[0] < -2.0
 
 
@@ -669,11 +482,9 @@ def test_match_to_a_consensus_goes_to_the_others():
     assert c.target[np.argmin(np.abs(c.freqs - 4000))] > 2.0
 
 
-@pytest.mark.parametrize("kw", [dict(veto=("a",), method="smooth"), dict(veto=("a",), method="match"),
-                                dict(consensus_prior=-1.0), dict(consensus_coupling_db=7.0),
+@pytest.mark.parametrize("kw", [dict(consensus_prior=-1.0), dict(consensus_coupling_db=7.0),
                                 dict(speaker_window_oct=0.05), dict(speaker_colour_db=-1.0),
-                                dict(consensus_gain_sd=0.0), dict(reference="consensus:"),
-                                dict(veto_mode="nope"), dict(veto_import_db=-1.0)])
+                                dict(consensus_gain_sd=0.0), dict(reference="consensus:")])
 def test_settings_that_make_no_sense_are_refused(kw):
     with pytest.raises(ValueError):
         CorrectionSettings(**kw)
@@ -684,12 +495,10 @@ def test_smooth_method_takes_a_consensus_reference():
     assert c.consensus is not None
 
 
-def test_a_correction_without_its_consensus_or_votes_is_refused():
+def test_a_correction_without_its_consensus_is_refused():
     f = _fit_of(np.zeros(G.size))
     with pytest.raises(ValueError, match="consensus"):
         correct_ear("L", f, CorrectionSettings(reference="consensus:a"))
-    with pytest.raises(ValueError, match="veto"):
-        correct_ear("L", f, CorrectionSettings(reference="none", veto=("a",)))
 
 
 # -- the CLI and cache ----------------------------------------------------------------
@@ -793,25 +602,8 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     current_fit(one)
     assert main(["config", "One", "--method", "match"]) == 0
     current_fit(one)
-    assert main(["config", "One", "--veto", "Two"]) == 1  # veto judges features
-    capsys.readouterr()
-    assert main(["config", "One", "--method", "features", "--veto", "Two,Three,One"]) == 0
-    assert "Warning: the veto is on with a consensus reference" in capsys.readouterr().out
-    st = profile_settings(one)
-    assert st.veto == ("two", "three", "one") and st.consensus == ("two", "three")
-    capsys.readouterr()
-    assert main(["report", "One", "-H"]) == 0
-    out = capsys.readouterr().out
-    assert "Veto: each feature" in out and "adding at most 1.5 dB" in out and "Warning: the veto" in out
-    assert main(["config", "One", "--veto-mode", "pointwise"]) == 0
-    assert main(["config", "One", "--veto-import", "3"]) == 1  # only for the feature mode
-    capsys.readouterr()
-    assert main(["report", "One", "-H"]) == 0
-    assert "Veto: pointwise" in capsys.readouterr().out
-    assert main(["config", "One", "--veto-mode", "feature", "--veto-import", "3"]) == 0
-    assert profile_settings(one).veto_import_db == 3.0
-    assert main(["config", "One", "--reset", "veto-import"]) == 0
-    # The joint baseline (the default), with a consensus reference and both vetoes (each voter's baseline is its own).
+    assert main(["config", "One", "--method", "features"]) == 0
+    # The joint baseline (the default), with a consensus reference.
     assert current_fit(one).correction.ears["L"].baseline_sd is not None
     assert main(["config", "One", "--baseline", "robust"]) == 0
     capsys.readouterr()
@@ -819,23 +611,14 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     assert "Baseline: robust" in capsys.readouterr().out
     assert current_fit(one).correction.ears["L"].baseline_sd is None
     assert main(["config", "One", "--reset", "baseline"]) == 0
-    assert main(["config", "One", "--veto-mode", "pointwise"]) == 0
-    current_fit(one)
-    assert main(["config", "One", "--reset", "veto-mode"]) == 0
-    assert main(["config", "One", "--veto", "One"]) == 1  # no one else to vote
-    assert main(["config", "One", "--veto", "Nope"]) == 1
-    assert main(["config", "One", "--veto", "none"]) == 0 and profile_settings(one).veto == ()
-
-    assert main(["config", "Two", "--veto-mode", "pointwise"]) == 1  # needs --veto
     # The consensus options only mean something with a consensus.
     assert main(["config", "Two", "--coupling", "2"]) == 1
 
-    # Pooling and a consensus or a veto don't mix.
+    # Pooling and a consensus don't mix.
     capsys.readouterr()
     assert main(["config", "Three", "--sessions", "Three,Two"]) == 0
     assert main(["config", "Three", "-r", "consensus:Two"]) == 1
     assert "share trials" in capsys.readouterr().out
-    assert main(["config", "Three", "-r", "none", "--veto", "Two"]) == 1
     assert main(["config", "One", "-r", "consensus:Two,Three"]) == 1  # Three pools Two
     assert main(["config", "Three", "--reset", "sessions"]) == 0
     # A fixed reference ends it, and a comparison works with a consensus configured.
@@ -893,15 +676,12 @@ def test_a_new_session_in_a_member_changes_the_key(three_profiles):
     assert current_fit(one).correction.ears["L"].consensus.key != before
 
 
-def test_a_missing_member_or_voter_says_how_to_fix_it(three_profiles):
+def test_a_missing_member_says_how_to_fix_it(three_profiles):
     from flatiron.fit.run import current_fit, set_profile_settings
 
     one, _, _ = three_profiles
     set_profile_settings(one, CorrectionSettings(reference="consensus:gone"))
     with pytest.raises(ValueError, match="-r diffuse"):
-        current_fit(one)
-    set_profile_settings(one, CorrectionSettings(veto=("gone",)))
-    with pytest.raises(ValueError, match="--veto none"):
         current_fit(one)
 
 
@@ -935,83 +715,3 @@ def test_profile_kinds(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert main(["profiles"]) in (0, None)
     assert "Etude 2" in capsys.readouterr().out
-
-
-def _soft_height(own, voters, softness=0.1):
-    x = np.log2(G)
-    k = np.argmin(np.abs(G - own.fc))
-    R = own.height_db * np.exp(-0.5 * ((x - np.log2(own.fc)) / (own.width_oct / 2.355)) ** 2)
-    r = judge_soft(own, voters, softness)
-    return r, soft_correction(R, x, slice(0, G.size), r, own, 1.0, 1.5)[k]
-
-
-def test_soft_veto_gives_the_hard_answer_for_a_clear_winner():
-    own = Candidate("own", 7000, 0.2, 8.0)
-    # In every headphone at the same height: this profile is central, nothing to correct.
-    r, c = _soft_height(own, {"a": [Candidate("a", 7000, 0.2, 8.0)], "b": [Candidate("b", 7000, 0.2, 8.0)]})
-    assert c == pytest.approx(0, abs=0.1)
-    # Only here: nothing is the median, so all of it goes.
-    r, c = _soft_height(own, {"a": [], "b": []})
-    assert r.median is None and c == pytest.approx(-8, abs=0.1)
-    # Taller here than the two others, which agree: trimmed to their height.
-    r, c = _soft_height(own, {"a": [Candidate("a", 7000, 0.2, 6.0)], "b": [Candidate("b", 7000, 0.2, 6.0)]})
-    assert c == pytest.approx(-2, abs=0.1)
-
-
-def test_soft_veto_has_no_jump_at_a_tie():
-    """Like the real case: a voter with a wider, lower feature nearby, and this
-    profile's height passing through where the hard median flips."""
-    voters = {"a": [], "b": [Candidate("b", 6800, 0.43, 2.6)]}
-    x = np.log2(G)
-    hard, soft = [], []
-    for h in np.arange(2.0, 6.0, 0.01):
-        own = Candidate("own", 7000, 0.24, float(h))
-        R = h * np.exp(-0.5 * ((x - np.log2(7000)) / (0.24 / 2.355)) ** 2)
-        r = judge(own, voters)
-        hard.append(np.zeros_like(x) if r.median is own else correction(R, x, slice(0, G.size), r, 1.0, 1.0, 1.5))
-        r = judge_soft(own, voters, 0.1)
-        soft.append(soft_correction(R, x, slice(0, G.size), r, own, 1.0, 1.5))
-    step = lambda c: np.abs(np.diff(np.array(c), axis=0)).max()
-    assert step(hard) > 0.5
-    assert step(soft) < 0.1
-
-
-def test_soft_overlap_and_moved_are_gradual_around_the_hard_limits():
-    assert overlap_share(7000, 0.2, 7000, 0.2) == 1
-    edge = 7000 * 2**0.2
-    assert overlap_share(7000, 0.2, edge, 0.2) == pytest.approx(0.5)
-    assert overlap_share(7000, 0.2, 7000 * 2**0.4, 0.2) == 0
-    assert moved_share(7000, 7000) == 0 and moved_share(7000, 7000 * 2**0.5) == 1
-    assert moved_share(7000, 7000 * 2 ** (1 / 12)) == pytest.approx(0.5)
-
-
-def test_a_voter_counts_less_as_its_feature_leaves():
-    own = Candidate("own", 7000, 0.2, 8.0)
-    near, far = (judge_soft(own, {"a": [Candidate("a", f, 0.2, 8.0)]}, 0.1).candidates[1] for f in (7000, 7000 * 2**0.25))
-    assert near.height_db == pytest.approx(8) and 0 < far.height_db < 4
-
-
-def test_soft_veto_runs_through_the_pipeline_and_a_centre_ignores_which_extreme_is_deepest():
-    corrected = _corrected([OWN + SHARED, SHARED, SHARED], veto=True, veto_softness=0.1)
-    x = np.log2(corrected.freqs)
-    assert abs(np.interp(np.log2(5800), x, corrected.target) + 5) < 1  # only here: removed
-    assert abs(np.interp(np.log2(7500), x, corrected.target)) < 1  # shared: kept
-    two = bump(5000, 0.2, 4.0) + bump(5900, 0.2, 4.0)
-    a, b = two + bump(5000, 0.05, 0.1), two + bump(5900, 0.05, 0.1)
-    fa, fb = (max(find_features(G, c, np.eye(G.size) * 0.04), key=lambda f: abs(f.peak_db)) for c in (a, b))
-    assert abs(np.log2(fa.fc / fb.fc)) > 0.15  # the deepest point jumps
-    assert abs(np.log2(fa.centre_hz / fb.centre_hz)) < 0.02  # the centre doesn't
-
-
-def test_soft_veto_corrects_nothing_as_a_voter_reaches_this_features_shape():
-    """The residual isn't exactly its Gaussian, which mustn't read as a difference."""
-    x = np.log2(G)
-    k = np.argmin(np.abs(G - 7000))
-    own = Candidate("own", 7000, 0.2, 6.0)
-    R = 6.0 * np.exp(-0.5 * ((x - np.log2(7000)) / (0.2 / 2.355)) ** 2) + 0.5 * np.exp(-0.5 * ((x - np.log2(7300)) / 0.03) ** 2)
-    size = []
-    for h in (6.0, 5.8, 5.0, 3.0):
-        r = judge_soft(own, {"a": [Candidate("a", 7000, 0.2, h)], "b": [Candidate("b", 7000, 0.2, h)]}, 0.1)
-        size.append(np.abs(soft_correction(R, x, slice(0, G.size), r, own, 1.0, 1.5)).max())
-    assert size[0] == pytest.approx(0, abs=1e-6)
-    assert all(a < b for a, b in zip(size, size[1:]))

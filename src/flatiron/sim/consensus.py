@@ -85,19 +85,11 @@ class Config:
     """A combination to judge. members: "all" or "others", for a consensus reference."""
     label: str
     members: str | None = None
-    veto: bool = False
-    veto_mode: str = "feature"
-    veto_import_db: float = 1.5
 
 
-CONFIGS = (Config("Veto on the fixed reference", veto=True),
-           Config("Pointwise veto on the fixed reference", veto=True, veto_mode="pointwise"),
+CONFIGS = (Config("Fixed reference"),
            Config("Consensus of all three", members="all"),
-           Config("Consensus of all three, with veto", members="all", veto=True),
-           Config("Consensus of all three, with no-import veto", members="all", veto=True, veto_import_db=0.0),
-           Config("Consensus of all three, with pointwise veto", members="all", veto=True, veto_mode="pointwise"),
-           Config("Consensus of the other two", members="others"),
-           Config("Consensus of the other two, with veto", members="others", veto=True))
+           Config("Consensus of the other two", members="others"))
 
 
 @dataclass
@@ -127,11 +119,7 @@ def corrected(fits: dict[str, ProbitFit], name: str, config: Config, base: Corre
         sc = split_consensus(_raw_sources({n: fits[n] for n in members}), spk)
         own = members.index(name) if name in members else None
         consensus = consensus_references({"L": sc}, st, "", own, {"L": fits[name].grid})["L"]
-    voters = None
-    if config.veto:
-        st = replace(st, veto=tuple(others), veto_mode=config.veto_mode, veto_import_db=config.veto_import_db)
-        voters = [(n, fits[n]) for n in others]
-    return correct_ear("L", fits[name], st, consensus=consensus, voters=voters)
+    return correct_ear("L", fits[name], st, consensus=consensus)
 
 
 def _narrow_correction(c, window_oct: float = 1 / 24):

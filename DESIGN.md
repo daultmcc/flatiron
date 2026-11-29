@@ -19,7 +19,7 @@ This document describes how Flatiron works as built, the evidence behind its des
 | Channel-balance prior | Built | "Channel balance" |
 | One baseline for both ears | Built | "Shared baseline" |
 | Profile comparison | Built | "Comparing profiles" |
-| Consensus reference, veto | Built | "Consensus reference"; "Veto against other profiles" |
+| Consensus reference | Built | "Consensus reference" |
 | Joint baseline | Built, default | "The joint baseline" |
 | Smooth and match methods | Built, experimental | "Experimental methods" |
 | Speaker sessions and the position model | Built | "Speaker profiles" |
@@ -52,7 +52,7 @@ Flatiron doesn't:
 1. **Measure.** In short sessions, the listener hears pairs of narrowband noise bursts in one ear and says which was louder. An adaptive scheduler picks pairs of nearby frequencies, plus occasional long jumps, where an answer would be most informative. The headphone is reseated between sessions.
 2. **Model.** Every answer for an ear goes into one probabilistic model: a smooth perceived-level curve $L(f)$, a deviation from it for each seating, and a judgment-noise model. Its fit gives $\hat L$ with full error bars, and how much seatings differ.
 3. **Isolate features.** A reference equal-loudness contour is subtracted, and a stiff, outlier-resistant baseline, one shape for both ears, removes everything broader than $W$. What's left, the residual, is split into lobes, and each lobe is tested for significance.
-4. **Decide the target.** Significant features are corrected toward zero, scaled by how consistently they appear across seatings and capped. By default, broad compensation filters restore the headphone's original broad tonal balance. Optionally, other headphones' curves serve as the reference, or vote on which features are this headphone's own.
+4. **Decide the target.** Significant features are corrected toward zero, scaled by how consistently they appear across seatings and capped. By default, broad compensation filters restore the headphone's original broad tonal balance. Optionally, other headphones' curves serve as the reference, so features they share aren't corrected.
 5. **Fit filters and export.** Peaking filters are fitted to the target and written for the chosen EQ host, checked against the real implementation where possible.
 
 Nothing is fitted ahead of time: every command that needs the correction recomputes it from the stored trials and the profile's settings, and caches the expensive part.
@@ -70,8 +70,8 @@ These are numbered because code comments cite them.
 7. **Reseat and repeat.** Treble resonances move when the headphone moves. Sessions are short, with a reseat between them, and each session is a group in a hierarchical model: more trials in a session say more about that seating and little about seatings in general.
 8. **One filter definition everywhere.** The fit, Flatiron's own preview EQ and every export use RBJ-cookbook peaking biquads. Each exporter writes the target's matching mode, and the formats that can be run locally are checked against the real implementation before they're written.
 9. **Lazy fits from per-profile settings.** There is no separate fit step and no saved fit. Every command that needs the correction recomputes it from the profile's trials, settings and checkpoint. The expensive part, the perceptual fit, depends only on the trials and is cached, so a correction takes about 0.1 s once the cache is warm, and a few seconds after new trials.
-10. **Separate the listener from the headphone.** The listener's own ear and hearing appear in every source, headphone or speaker. A headphone's aberrations appear only in that headphone. Over-ear coupling artifacts appear in every headphone but no speaker. The design separates those three while trusting any single setup as little as possible. Comparison, consensus and veto make the first split, between what all headphones share and what belongs to one. Speakers in the consensus make the second: a shared narrow feature no speaker shows is taken out of the reference, as a likely coupling artifact.
-11. **No hard edges where avoidable.** A correction that jumps by decibels when a statistic crosses a threshold is hard to trust and hard to verify by ear. Where a decision would otherwise be all or nothing (significance, the veto's choice of median feature, the baseline's reading of a broad region), Flatiron makes it gradual, and the filter fit tracks the target in plain dB so it doesn't add jumps of its own.
+10. **Separate the listener from the headphone.** The listener's own ear and hearing appear in every source, headphone or speaker. A headphone's aberrations appear only in that headphone. Over-ear coupling artifacts appear in every headphone but no speaker. The design separates those three while trusting any single setup as little as possible. Comparison and the consensus reference make the first split, between what all headphones share and what belongs to one. Speakers in the consensus make the second: a shared narrow feature no speaker shows is taken out of the reference, as a likely coupling artifact.
+11. **No hard edges where avoidable.** A correction that jumps by decibels when a statistic crosses a threshold is hard to trust and hard to verify by ear. Where a decision would otherwise be all or nothing (significance, the baseline's reading of a broad region), Flatiron makes it gradual, and the filter fit tracks the target in plain dB so it doesn't add jumps of its own.
 
 ## Notation
 
@@ -134,11 +134,6 @@ Symbols are per ear unless they say otherwise. Frequencies are in Hz, widths and
 | $\tau_\text{hp}$ | Between-headphone spread in the soft median: one value per ear and profile set | |
 | $\kappa$ | Weight of the consensus's curvature penalty | |
 | $R_h$ | Headphone $h$'s residual | |
-| $F^\star$ | The veto's median feature, as a shape | |
-| $\mathcal D_c$ | A veto candidate's total shape difference from the other candidates | |
-| $\gamma$ | Veto softness | `veto_softness` |
-| $I$ | Veto import limit, dB | `veto_import_db` |
-
 **Speakers** ($\sigma_\text{hp}$ belonged to the joint model, which was superseded; $\sigma_\text{cup}$ and $\sigma_\text{spk}$ are used by the consensus reference)
 
 | Symbol | Meaning |
@@ -375,7 +370,7 @@ Each ear is first fitted on its own, as above, with the listener's noise; that f
 
 - $\delta$ is Gaussian on the common 1/48-octave grid, with SD $\sigma_\delta$ of 1.5 dB below 5 kHz and 3 dB above 8 kHz (log-interpolated between them), and a squared-exponential correlation of width $\ell_\delta = 1/8$ octave.
 - Its constant is free, since each ear's level is a gauge.
-- `config --balance` scales both SDs: larger is looser, and 0 fits each ear on its own. A profile in a consensus or veto uses its own setting.
+- `config --balance` scales both SDs: larger is looser, and 0 fits each ear on its own. A profile in a consensus uses its own setting.
 - The joint solve is the same Fisher scoring, with both ears' Schur complements in one matrix: sessions belong to one ear, so the coupling is only between the two curves.
 - Error bars and session curves come from the joint fit. The scheduler still fits each ear on its own while it picks trials (`model/hierarchical.py`, `fit_joint` and `fit_balanced`; `fit/run.py`, `BALANCE`).
 - Cross-ear trials, centring and thresholds, where a profile has them, enter the same solve (see "Using cross-ear trials"). The fit is then joint even with `--balance 0`.
@@ -531,7 +526,7 @@ The steps run per ear. Code comments cite them by number.
 
 **Residual covariance.** Each ear's residual now moves with the other ear's data too: $R_e = D_e - b_e(D_e, D_o)$, so to first order $\mathrm{d}R_e = (I - J_{ee})\,\mathrm{d}D_e - J_{eo}\,\mathrm{d}D_o$, with $J$ the stacked smoother (robust) or the stacked exact Jacobian (joint). The residual's covariance is $(I - J_{ee})\,\Sigma_e\,(I - J_{ee})^{\mathsf T} + J_{eo}\,\Sigma_o\,J_{eo}^{\mathsf T}$, which takes the ears' errors as independent. The fits don't keep the covariance between the ears that the balance prior gives them. Each session's curve adds the other ear's deviation in the same session, $-J_{eo}\,u_{o,g}$, and its covariance. For a session the other ear doesn't have, the other ear's average stands in, with its covariance.
 
-**Where it applies.** Everywhere a profile's baseline is fitted with the features method: its own ears, each veto voter (with that voter's two ears), the pointwise veto's residuals, and the comparison report. The smooth and match methods have no such baseline and are unchanged. A single ear on its own (as in the one-ear simulations) has its own baseline. `--no-shared-baseline` gives each ear its own, which also takes up broad differences between the ears. That may be useful with a fixed reference, where an ear's broad offset could come from the listener's own HRTF and shouldn't be corrected.
+**Where it applies.** Everywhere a profile's baseline is fitted with the features method: its own ears and the comparison report. The smooth and match methods have no such baseline and are unchanged. A single ear on its own (as in the one-ear simulations) has its own baseline. `--no-shared-baseline` gives each ear its own, which also takes up broad differences between the ears. That may be useful with a fixed reference, where an ear's broad offset could come from the listener's own HRTF and shouldn't be corrected.
 
 **What it decides.** The shared shape follows the ear with the smaller error bars where they differ. On Sundara that's the right ear in the treble (SD 0.6 to 0.9 dB against 1.7 to 1.9), so both ears now take about 3 dB at 11 to 12 kHz as tonality: the left ear's cut there shrinks, and the right ear's excess is still kept. Whether that region is tonality or a feature is a separate question from whether the ears agree.
 
@@ -582,8 +577,6 @@ The listener has settings of their own, with names no profile setting shares: `-
 | Its broad shape | `median` | `--consensus-broad median` or `diffuse` (the threshold-anchored diffuse field; needs `--threshold-fit`) |
 | Its prior on the listener's narrow structure; coupling | ×1; 1 dB | `--consensus-prior`; `--coupling` |
 | With speakers: gain window; colouration; SD of the headphones-only share | 0.3 octave; `auto`; `auto` | `--speaker-window`; `--speaker-colouration`; `--gain-sd` |
-| Veto against other profiles; mode; import limit | none; `feature`; 1.5 dB | `--veto A,B` (`none`: off); `--veto-mode feature` or `pointwise`; `--veto-import` |
-| Soft veto $\gamma$ | 0.1 (0: all or nothing) | `--veto-softness` |
 | Significance $k$, $k_\text{broad}$ | 2, 2.5 SD | `-k`/`--k-narrow`, `--k-broad` |
 | Soft rejection margin $w_\text{soft}$ | 0.5 SD (0: all or nothing) | `--soft-margin` |
 | Broad correction strength | 0% (off: tonality kept) | `--broad-strength` |
@@ -599,20 +592,19 @@ The listener has settings of their own, with names no profile setting shares: `-
 | Baseline | `joint` | `--baseline joint` or `robust` (only the features method has one) |
 | One baseline for both ears | on | `--shared-baseline` / `--no-shared-baseline` |
 
-`config` with no options lists every setting, starred where changed. `--reset NAME,NAME` returns the named settings to their defaults; it also takes `sessions`, `checkpoint`, and `all` (every setting, the measured range included, and the session selection, but not the checkpoint, which has to be named). `--reset` can't be combined with any other change, which catches a reset and a change meant for different profiles or settings; `--veto none` can.
+`config` with no options lists every setting, starred where changed. `--reset NAME,NAME` returns the named settings to their defaults; it also takes `sessions`, `checkpoint`, and `all` (every setting, the measured range included, and the session selection, but not the checkpoint, which has to be named). `--reset` can't be combined with any other change, which catches a reset and a change meant for different profiles or settings.
 
 Some combinations are refused:
 
-- `--veto` needs `--method features`.
 - `--method smooth` needs `--broad-strength` 0.
 - `--consensus-broad diffuse` needs `--threshold-fit` (and `--no-threshold-fit` is refused while it's set).
-- `--smooth-width`, `--veto-mode`, `--veto-import`, `--consensus-prior` and `--coupling` need the setting they modify; `--speaker-window`, `--speaker-colouration` and `--gain-sd` need a speaker in the consensus.
+- `--smooth-width`, `--consensus-prior` and `--coupling` need the setting they modify; `--speaker-window`, `--speaker-colouration` and `--gain-sd` need a speaker in the consensus.
 
-`config` warns when the veto and a consensus reference are on together, and, with `--threshold-fit`, when there's no gap to anchor with or the reference can't be anchored. `--phon` shows as unused with an anchored reference.
+`config` warns, with `--threshold-fit`, when there's no gap to anchor with or the reference can't be anchored. `--phon` shows as unused with an anchored reference.
 
 `--shared-baseline` is on by default, so it isn't refused with the smooth or match method; it just has no effect there.
 
-Limits: $W$ 1/3 to 2 octaves, `--balance` 0 to 10, `--soft-margin` 0 to 2 SD, `--veto-softness` 0 to 1, `--consensus-prior` 0 to 10, `--coupling` 0 to 6 dB, `--speaker-window` 0.1 to 1 octave, `--speaker-colouration` 0 to 6 dB, `--gain-sd` 0.05 to 2, `--smooth-width` 1/8 to 1 octave, `--fit-tolerance` 0.1 to 6 dB, `--broad-strength` 0 to 100%, 1 to 128 bands, and $f_\text{lo}$ below $f_\text{hi}$.
+Limits: $W$ 1/3 to 2 octaves, `--balance` 0 to 10, `--soft-margin` 0 to 2 SD, `--consensus-prior` 0 to 10, `--coupling` 0 to 6 dB, `--speaker-window` 0.1 to 1 octave, `--speaker-colouration` 0 to 6 dB, `--gain-sd` 0.05 to 2, `--smooth-width` 1/8 to 1 octave, `--fit-tolerance` 0.1 to 6 dB, `--broad-strength` 0 to 100%, 1 to 128 bands, and $f_\text{lo}$ below $f_\text{hi}$.
 
 The correction range can only move within the measured grid, and the stimulus is fixed when the trials are collected. Features wider than about an octave are only as well constrained as the longest jumps (1 octave).
 
@@ -635,21 +627,17 @@ Flatiron treats EQ as three layers: any system EQ active while measuring, the co
 
 # Several headphones on one listener
 
-**In brief.** A feature every headphone shows on this listener is probably the listener's own (pinna, concha, canal, hearing) and shouldn't be corrected. A feature only one headphone shows probably belongs to that headphone. Flatiron uses that in three separate tools. The consensus reference is built on a robust average of several profiles' curves, the *soft median*; the comparison forms no average at all:
+**In brief.** A feature every headphone shows on this listener is probably the listener's own (pinna, concha, canal, hearing) and shouldn't be corrected. A feature only one headphone shows probably belongs to that headphone. Flatiron uses that in two tools. The consensus reference is built on a robust average of several profiles' curves, the *soft median*; the comparison forms no average at all:
 
 - **Comparison** (`flatiron compare`) shows the profiles' curves and their broad and narrow parts overlaid, and shades where they differ most. It fits no filters and uses no reference.
 - **Consensus reference** (`config -r consensus:…`) uses a consensus of profiles' curves in place of the fixed reference $E$: their broad shape in full, and as much of their shared narrow structure as is believed to be the listener's, so that isn't corrected. Speakers listed with them decide how much that is.
-- **Veto** (`config --veto …`) keeps detection as it is, but corrects each feature only by as much as it exceeds the most typical matching feature across the headphones.
-
-The reference and the veto are separate settings, usable alone or together, with or without broad correction. Both exist to avoid correcting what's shared across headphones, so they overlap: the consensus reference already keeps the shared narrow structure it believes, and the veto then mostly makes the correction more conservative. `config` and `report` warn when both are on. The consensus reference is the main tool; the veto is for when one isn't available or trusted.
-
-Profiles of kind `iem` don't count toward a consensus or a veto by default. They lack the pinna and concha, so a peak they lack says nothing about whether it's the listener's.
+Profiles of kind `iem` can't be part of a consensus. They lack the pinna and concha, so a peak they lack says nothing about whether it's the listener's.
 
 ## Grids
 
 Each fit stays on its own grid of about 100 to 110 points, and detection and the soft median's misfit are computed there. Interpolating a fit onto a finer grid adds no measurements: the new points are mixes of their neighbours, so a 399-point curve still holds only about 106 independent values. Treating those points as separate data would make the two-point rule meaningless and the error bars too small (see "Grid" under "Findings").
 
-Shared curves such as the consensus live on a common 1/48-octave grid, the finest any fit uses, over the intersection of the measured ranges, and meet a profile on that profile's own grid through $A_p$. The comparison figure is drawn on the common grid. The between-headphone spread $\tau_\text{hp}$ and Cochran's Q are also computed there, point by point from the interpolated curves and variances, so correlated neighbours in the strip below aren't separate evidence. The 1/96-octave grid is used only for the filter fit (with the target and response curves it produces) and to compare feature shapes in the veto.
+Shared curves such as the consensus live on a common 1/48-octave grid, the finest any fit uses, over the intersection of the measured ranges, and meet a profile on that profile's own grid through $A_p$. The comparison figure is drawn on the common grid. The between-headphone spread $\tau_\text{hp}$ and Cochran's Q are also computed there, point by point from the interpolated curves and variances, so correlated neighbours in the strip below aren't separate evidence. The 1/96-octave grid is used only for the filter fit (with the target and response curves it produces).
 
 ## The soft median
 
@@ -695,20 +683,18 @@ With only two profiles, the consensus is their precision-weighted mean, and the 
 
 Profiles of kind `iem` and `speaker` are drawn dashed and don't count toward the alignment, the spread or the strips unless `--include-kind iem` (or `speaker`). They're aligned against the counted profiles' median without moving it. With fewer than two profiles of a counted kind, all of them count, and the report says so.
 
-An earlier version also listed every feature with what the veto, in its feature mode, would correct on each headphone, and flagged the ones it would correct (criterion 1). That needed a shared reference and two voters, and the lists weren't found useful in practice, so it was removed; `config --veto` still does the same on a real fit.
-
 This replaced an earlier report of residuals and pointwise z-scores. Each profile's baseline makes its own decision about what to reject, so the residuals disagreed more than the raw curves: on HD560, FT1 and Sundara, the RMS spread was 2.97 dB in the residuals against 2.66 dB raw in the left ear, and in the left-ear mids a 4 to 5 dB raw gap became 6 to 10 dB.
 
 ## Consensus reference
 
-**In brief.** `config -r consensus:A,B,C` uses a consensus of the listed headphones' raw curves as $E$, in place of a fixed reference (pipeline step 1). Each curve is split into a broad part and a narrow part, and each part gets its own soft median. The reference keeps the broad median in full, and only as much of the narrow median, $k(f)$, as is believed to be the listener's own: much of it where the headphones agree and the listener's ear has narrow structure (the treble), little of it low down or where they disagree. Speakers listed in the consensus don't vote. They only decide how much of the headphones' shared narrow structure is kept, so a feature every headphone shows but no speaker does is taken out of the reference and corrected. Every later step is the same, including the baseline.
+**In brief.** `config -r consensus:A,B,C` uses a consensus of the listed headphones' raw curves as $E$, in place of a fixed reference (pipeline step 1). Each curve is split into a broad part and a narrow part, and each part gets its own soft median. The reference keeps the broad median in full, and only as much of the narrow median, $k(f)$, as is believed to be the listener's own: much of it where the headphones agree and the listener's ear has narrow structure (the treble), little of it low down or where they disagree. Speakers listed in the consensus don't enter either median. They only decide how much of the headphones' shared narrow structure is kept, so a feature every headphone shows but no speaker does is taken out of the reference and corrected. Every later step is the same, including the baseline.
 
 $$
 E = m_B + k \cdot m_N
 $$
 
 1. **Raw curves.** The sources are the listed profiles' $\hat L_p$, from their own sessions and pooling, with no reference and no baseline. So a consensus depends only on its members' fits, and every profile using the same list shares one cache entry.
-2. **Members.** Exactly the profiles listed, of the same listener. Headphones vote; speakers gate (step 7); IEMs can't be listed. At least one headphone is needed. The profile being corrected is included only if it's listed. Leaving it out makes the reference independent of it, but with two others the soft median falls back to their weighted mean, so one's peak reaches the reference at about half height. Listing it as well gives a real median of three. A single headphone is allowed (its narrow part is then kept by the prior alone), with a note. Profiles that share trials through pooling can't be used together: pooling means the same headphones measured again, and a consensus needs different ones.
+2. **Members.** Exactly the profiles listed, of the same listener. Headphones make the medians; speakers gate (step 7); IEMs can't be listed. At least one headphone is needed. The profile being corrected is included only if it's listed. Leaving it out makes the reference independent of it, but with two others the soft median falls back to their weighted mean, so one's peak reaches the reference at about half height. Listing it as well gives a real median of three. A single headphone is allowed (its narrow part is then kept by the prior alone), with a note. Profiles that share trials through pooling can't be used together: pooling means the same headphones measured again, and a consensus needs different ones.
 3. **Split.** Each headphone's $\hat L_p$, on its own grid, is split by a local linear fit of FWHM 0.75 octave into a broad part $B_p = S_p \hat L_p$ and a narrow part $N_p = (I - S_p)\hat L_p$, each with its covariance. Splitting before the median means broad tonal differences between headphones can't decide which curve the narrow median follows, or read as narrow disagreement. Splitting the median instead (an earlier prototype) let them do both.
 4. **Broad.** $m_B$ is the soft median of the $B_p$, with each member's offset $\alpha_p$ fitted by the same robust loss, so a treble difference in one headphone doesn't shift its whole curve. On the real profiles the soft median and a precision-weighted mean differ by 0.32 and 0.11 dB RMS over 1 to 13 kHz (L and R), reaching 1.4 dB only at the top edge; the soft median keeps one code path and resists one headphone's odd tilt.
 5. **Narrow.** $m_N$ is the soft median of the $N_p$, with its own $\tau_\text{hp}$, and no offsets (the narrow parts have none).
@@ -727,67 +713,11 @@ $$
     - $k$ is the precision-weighted mean of $k_\text{hp}$, with SD $s_k$, and $g$ clipped to $[0, 1]$. So speakers can take a shared feature out of the reference, never put in one the headphones lack, and never scale one past its headphone height.
     - **Colouration** $\sigma_\text{spk}$ (`--speaker-colouration`, default `auto`): with two or more speakers, estimated from how much their narrow parts differ beyond their noise, pooled over pairs and both ears and held within 0.25 to 6 dB; otherwise 1 dB. It's the speaker's own narrow response and the room's, which averaging over positions doesn't remove, since the speaker always faces the listener. One speaker can't estimate it: colouration that happens to match a headphone feature goes straight into $g$, and the report says so.
     - **The headphones-only share's SD** $s_k$ (`--gain-sd`, default `auto`): estimated from how far $g$ strays from $k_\text{hp}$ beyond $g$'s own SD, at points one window apart over the correction range, both ears pooled (a weighted moment estimate, iterated), held within 0.1 to 1. It only matters when there are speakers, and that's when it can be estimated. On the real profiles it came to 0.33 to 0.35 with no colouration and 0.25 with 1 dB, mostly from 2 to 2.5 kHz, where the speaker shows more structure than the headphones and $\sigma_\text{cup}$ pulls $k_\text{hp}$ down. Fixed values from 0.1 to 1 moved the targets by 0.14 to 0.84 dB RMS against 0.3.
-8. **Covariance.** $E$'s covariance follows from the members' through the final weights, with $k$ and the weights held fixed: $\operatorname{Cov}(E) = \operatorname{Cov}(m_B) + K\operatorname{Cov}(m_N)K + K C + C^{\mathsf T}K$, with $K = \operatorname{diag}(k)$ and $C = \operatorname{Cov}(m_N, m_B)$. $\operatorname{Cov}(\hat L - E)$ adds $E$'s error and, for a member, subtracts the correlation its own vote creates: its weights are $S_p^{\mathsf T}G_{B,p} + (I - S_p)^{\mathsf T}G_{N,p}K$. The offsets and the speakers' effect through $k$ are treated as fixed. Monte Carlo agrees within about 10% (criterion 10).
+8. **Covariance.** $E$'s covariance follows from the members' through the final weights, with $k$ and the weights held fixed: $\operatorname{Cov}(E) = \operatorname{Cov}(m_B) + K\operatorname{Cov}(m_N)K + K C + C^{\mathsf T}K$, with $K = \operatorname{diag}(k)$ and $C = \operatorname{Cov}(m_N, m_B)$. $\operatorname{Cov}(\hat L - E)$ adds $E$'s error and, for a member, subtracts the correlation its own membership creates: its weights are $S_p^{\mathsf T}G_{B,p} + (I - S_p)^{\mathsf T}G_{N,p}K$. The offsets and the speakers' effect through $k$ are treated as fixed. Monte Carlo agrees within about 10% (criterion 10).
 
 The split consensus (both soft medians, their weights and covariances, the disagreement, and each speaker's narrow part) is cached in the listener's folder (`cache/consensus/`), keyed by the ear, the headphones and speakers and each one's perceptual-fit hash, and pruned least-recently-used at 200 MB. A new session in any of them changes its fit, and so the key. $k$ depends on the settings and is worked out afterwards, which takes milliseconds.
 
 `report` says what the consensus kept: $k$ at 2, 4, 7 and 11 kHz per ear, the speakers, and the colouration and $s_k$ with where each came from. `report`'s HTML page draws, per ear, the broad median, the broad median plus all of the narrow median, and the reference itself (±1 SD), and below them $k$, $k_\text{hp}$ and the speakers' gain (±1 SD), all on $[0, 1]$, the gain clipped as $k$ uses it.
-
-**With the veto.** The veto still works with a consensus reference, but they overlap: the reference already keeps what the headphones share, and on real listening the veto's corrections were too conservative next to a consensus reference alone with narrow smoothing. `config` and `report` warn when both are on. The veto stays for when a consensus reference isn't available or trusted.
-
-## Veto against other profiles
-
-**In brief.** For each feature this profile would correct, the veto asks what the most typical headphone, this one included, shows at the same place: the *median feature*. Only the excess over that is corrected. A peak every headphone shares is left alone; a peak only this headphone has is corrected in full; a peak that's merely taller here is corrected by the difference. The choice of median feature is made over whole feature shapes, so it's always a feature some headphone actually has, and it's softened so that near-ties don't flip the correction.
-
-`config --veto A,B,C` turns it on. Detection is unchanged, on this profile and each voter, against this profile's reference and settings. It needs `--method features`. It applies to whatever would be corrected: narrow features, those inside broad regions, and with broad correction on, broad ones too. `--veto none` turns it off, and `report` lists what each voter contributed.
-
-### The rule
-
-1. **Voters.** The profiles listed plus this one, always. They must be of kind `headphone` and the same listener's, at least one must be another profile, and profiles that share trials through pooling can't be used together.
-2. **Matching.** Each voter contributes its tallest same-sign feature that overlaps this one, in the literal sense that their half-height widths intersect. A voter with no overlapping feature counts as having nothing there. A voter's narrow lobes of 1 dB or more count even if they aren't significant, since an undetected lobe isn't the same as nothing. There's no matching parameter. Peaks that are clear of each other, however close, are treated as separate features.
-3. **The median feature.** $F^\star$ is the most central of the candidates: the actual feature (or nothing) with the smallest total shape difference $\mathcal D_c$ to the rest, each drawn as a Gaussian of its height and half-height width. Ties go to this profile. With one other profile there's no middle, so $F^\star$ is their average.
-4. **Correction.** With $R$ the feature's residual, $C = -(R - F^\star)$, with any net boost in the feature's own direction limited. The limit is $I$ (`--veto-import`, default 1.5 dB) if $F^\star$ is more than 1/12 octave away, and 0 otherwise, so at the same place a feature can only shrink. Outside the feature only an import can add anything. $I = 0$ means nothing is ever imported. The result is then held to the usual cut and boost caps, and a feature whose largest correction comes to under 0.5 dB is left alone as shared.
-
-| Case | This feature, then the others (dB) | Median feature | Corrected |
-| --- | --- | --- | --- |
-| In every headphone, same height | +8, +8, +8 | This one | Nothing |
-| Only in this one | +8, nothing, nothing | Nothing | All of it |
-| In this one and one other | +8, +8, nothing | This one | Nothing |
-| Taller here | +8, +6, +6 | +6 | 2 dB |
-| Shorter here | +4, +8, +8 | +8, same place | Nothing; no boost |
-| Opposite in the others | +5, −3, −3 | Nothing, since they aren't the same sign | All of it |
-| Elsewhere in the others | +7 at 8.2 kHz, +6 at 7 kHz twice | +6 at 7 kHz | All of it, and at most 1.5 dB of net boost at 7 kHz |
-| Two profiles | +8, nothing | +4 | Half |
-
-This profile's own vote doesn't protect against imports when the other two agree: at 8.2, 7 and 7 kHz the median ignores it. That's why the import limit is explicit.
-
-Why not the alternatives:
-
-- **One share per feature**, from a template fitted to each curve, was built first and failed. A lobe holding both a shared peak and this headphone's own needs two different shares. The difference of shapes handles it: on noiseless curves, such a lobe got −4.5 dB on its own part and −5.5 dB on the shared one with a share, and −5.3 and −1.4 dB this way.
-- **Independent medians** of frequency, width and height can give a feature no headphone has. A peak between two others on either side comes back as itself and reads as shared, which happened on real data at 8.2 kHz.
-- **A limit on the bump instead of the net boost** cuts energy this headphone already has at the median feature's place.
-
-### Soft veto
-
-`--veto-softness` ($\gamma$, default 0.1; 0 for the rule above). The rule's steps are all or nothing, so a small change in a curve can move a correction by decibels: a near-tie flips the median feature, and a voter's feature counts or doesn't. With $\gamma > 0$, each step is gradual:
-
-- **Weights.** A candidate $c$ weighs $\exp\!\big(-(\mathcal D_c/\mathcal D_\text{min} - 1)/\gamma\big)$, normalised, where $\mathcal D_\text{min}$ is the most central candidate's shape difference. The correction is the weighted mean of what each candidate would lead to as the median feature. A clear winner gives the rule above, and this profile taking all the weight still gives no correction. $R$ isn't exactly this feature's own Gaussian, and that difference counts only as far as a candidate differs from this feature, so a voter with the same shape leads to no correction either. Near a tie this mixes two shapes, not their parameters, so it doesn't bring back the independent medians' problem: a clear winner comes through as itself.
-- **Matching.** A voter's same-sign features count by how far they overlap this one: 1/2 at the literal limit, falling from 1 to 0 across half that limit either side. Among several, a taller one dominates in proportion to $\text{height}^4$. A voter's feature that isn't significant counts by height, from 0 at 0.5 dB to 1 at 1.5 dB, and one that is counts by at least its significance share.
-- **Same place.** The import limit, and an import's reach outside the feature, come on from 1/24 to 1/8 octave.
-- **Location.** A candidate's centre is weighted over the part of the lobe above half height, and its width is its area over its height, scaled to match the FWHM for a Gaussian. The peak frequency can jump between two near-equal extremes of a lobe, and these can't.
-- **The 0.5 dB rule** doesn't apply; the filter fit's own smallest filter is what's left.
-
-Lobe splitting, narrow/broad classification and the broad-region search keep their hard edges.
-
-### Pointwise mode
-
-`--veto-mode pointwise` is the alternative. Features are found on the excess over the soft median $m$ of the voters' residuals (each with its own baseline, this profile's included), and at each frequency what exceeds that median is corrected, never past zero:
-
-$$
-C = -\operatorname{sign}(R)\,\max\!\big(0,\; \lvert R\rvert - \max(0,\, \operatorname{sign}(R)\, m)\big)
-$$
-
-A checkpoint's filters are part of $R$ but not of the median, so a peak they already took out leaves nothing to correct. This mode can't import or move anything, and it's sensitive to broad differences between headphones because of the separate baselines. `--veto-import` doesn't apply to it.
 
 # Experimental methods
 
@@ -800,9 +730,9 @@ These are settings, off by default, that change how the pipeline treats the resi
 - It corrects more, but with no significance test it also corrects noise: on noise drawn from real fits' error bars it fits about 3 filters per ear (1.5 to 3 dB), against about 0.8 for the features method.
 - A smoothing window also takes part of any feature near its own width into the baseline (about 45% of a 1/4-octave resonance at 1/2 octave), which under-corrects it.
 - The features are still reported, as what's significant, and `verify` uses them.
-- It doesn't combine with broad correction or `--veto`; a reference, consensus included, still applies.
+- It doesn't combine with broad correction; a reference, consensus included, still applies.
 
-`config --method match` has no baseline at all. The whole of $D = \hat L - E$ within the correction range, with only its level free (a precision-weighted median), is the target, tonality included, with the cut cap and the broad boost cap and no tonality compensation. There's no feature test. It's meant for trying a consensus reference; with ISO 226 it would correct the difference between the headphone and the contour, broad shape and all. It doesn't combine with `--veto`.
+`config --method match` has no baseline at all. The whole of $D = \hat L - E$ within the correction range, with only its level free (a precision-weighted median), is the target, tonality included, with the cut cap and the broad boost cap and no tonality compensation. There's no feature test. It's meant for trying a consensus reference; with ISO 226 it would correct the difference between the headphone and the contour, broad shape and all.
 
 # Listening tools
 
@@ -858,7 +788,7 @@ A Python 3.11+ package with a keyboard-driven terminal UI, managed with `uv`. It
 - `audio/`: biquads, stimuli, limiter, device listing, the persistent output stream and buffer mixer, the tone generator's synth, and the preview EQ.
 - `model/`: grids (with the common grid and the interpolation $A_p$), the trials and fit types, the pitch bias, the hierarchical fit (one ear, and both under the balance prior), grid refinement, and the threshold model.
 - `session/`: the adaptive scheduler, the cross-ear planner, the trial runner (scheduler, stimuli and session file, without UI), threshold sessions, storage (listeners, profiles and sessions, and the one-off migration), and the sweep.
-- `fit/`: reference (and the threshold-anchored ones), the listener's loudness-threshold gap (`gap.py`), the cross-ear, centring and threshold rows of the two-ear fit (`interaural.py`), baseline (robust, and joint in `decompose.py`), features, filter fitting, the correction pipeline, the consensus, the comparison's alignment and strips, the veto, and the per-profile fit (cache, settings, pooling, consensus, checkpoint).
+- `fit/`: reference (and the threshold-anchored ones), the listener's loudness-threshold gap (`gap.py`), the cross-ear, centring and threshold rows of the two-ear fit (`interaural.py`), baseline (robust, and joint in `decompose.py`), features, filter fitting, the correction pipeline, the consensus, the comparison's alignment and strips, and the per-profile fit (cache, settings, pooling, consensus, checkpoint).
 - `export/`: the export plan, the five writers, the LADSPA host and the truth checks.
 - `report/`: figures, the HTML report (with the thresholds view, `thresholds.py`), and the comparison report.
 - `ui/`: the session app (introduction, level, channel check, sweep, trials, the screen between sessions, and the threshold and centring screens), audition, and the tone generator.
@@ -910,13 +840,13 @@ Commands that work on one profile take it as an optional first argument, `PROFIL
 
 ## Listeners
 
-Several people can share one installation. Each listener is a folder of their own (`listeners/<slug>/`) holding their profiles and the caches that belong to them, the shared noise and consensus results among them. A profile's fits treat that folder as their whole world, so the noise, consensus, veto, pooling and session selection all stay within one listener. Only `compare` reaches across: it compares any profiles, labelling each with its listener when they differ.
+Several people can share one installation. Each listener is a folder of their own (`listeners/<slug>/`) holding their profiles and the caches that belong to them, the shared noise and consensus results among them. A profile's fits treat that folder as their whole world, so the noise, consensus, pooling and session selection all stay within one listener. Only `compare` reaches across: it compares any profiles, labelling each with its listener when they differ.
 
-- **Names.** A profile is named `LISTENER/PROFILE`. A bare `PROFILE` means the current listener's: the one `FLATIRON_LISTENER` names, else the only listener there is. With several and no variable set, a bare name is an error that says how to name one, so a session can't silently go to the wrong person. There's no sticky "current listener" setting for the same reason. Consensus, veto and `--sessions` lists take bare names only, of the same listener.
+- **Names.** A profile is named `LISTENER/PROFILE`. A bare `PROFILE` means the current listener's: the one `FLATIRON_LISTENER` names, else the only listener there is. With several and no variable set, a bare name is an error that says how to name one, so a session can't silently go to the wrong person. There's no sticky "current listener" setting for the same reason. Consensus and `--sessions` lists take bare names only, of the same listener.
 - **The first listener** is called `default` (label "Default") until renamed with `listeners rename`, which renames the folder. Nothing in a listener refers to its own name, so renaming touches nothing else.
-- **Moving a profile** (`profiles move`) moves its folder. It's refused while the profile uses, or is used by, another of its listener's profiles through a consensus, veto or pooling, since those would dangle.
-- **Renaming a profile** (`profiles rename`) sets its label and renames its folder to the new slug (`set --label` changes only the label). The listener's other profiles refer to it by slug in a consensus, a veto, pooling and a session selection, so those are rewritten to the new one; its sessions' `profile` field is too. Cache entries keyed by the old slug just go unused.
-- **Deleting** a profile (`profiles delete`) removes its folder, and is refused while another profile uses it (consensus, veto or pooling). Deleting a listener (`listeners delete`) removes their whole folder. Both ask first.
+- **Moving a profile** (`profiles move`) moves its folder. It's refused while the profile uses, or is used by, another of its listener's profiles through a consensus or pooling, since those would dangle.
+- **Renaming a profile** (`profiles rename`) sets its label and renames its folder to the new slug (`set --label` changes only the label). The listener's other profiles refer to it by slug in a consensus, pooling and a session selection, so those are rewritten to the new one; its sessions' `profile` field is too. Cache entries keyed by the old slug just go unused.
+- **Deleting** a profile (`profiles delete`) removes its folder, and is refused while another profile uses it (consensus or pooling). Deleting a listener (`listeners delete`) removes their whole folder. Both ask first.
 - **Exports** with several listeners carry the listener's name in the preset or node name and the file name, so two people's presets for the same headphones don't collide.
 - **Migration.** The single-listener layout, with `profiles/` at the top, is moved once into `listeners/default/` the first time a command looks for profiles, the noise and consensus caches with it. The comparison report stays at the top, since it isn't anyone's.
 
@@ -924,7 +854,7 @@ Several people can share one installation. Each listener is a folder of their ow
 
 Everything lives under `~/.local/share/flatiron/` (Linux, or `$XDG_DATA_HOME`) or `~/Library/Application Support/flatiron/` (macOS), as JSON written atomically. Each listener's folder is `listeners/<slug>/`, with a `listener.json` (label, slug, when it was made, and the default measured range if it's been changed); the paths below starting with `profiles/` or `cache/noise/`, `cache/pitch/` and `cache/consensus/` are inside it.
 
-- `profiles/<slug>/profile.json`: label, kind (`headphone` by default, `iem` or `speaker`, the last with its `channel`), settings (only changes from the defaults), the session selection (if not all of its own: session ids and profile slugs), profiles pooled in, the checkpoint (filters per ear, when it was made and on how many trials), the profile's own ends of the measured range (if it sets them), tone-generator marks, the listening level (`level_dbfs`: the last set on a level screen or in the tone generator, for every kind of session and the tone generator), and audition's volume (`audition_gain_db`). A consensus reference is stored in the settings as the string `consensus:slug,slug` (headphones and speakers together; each one's kind says which), with `auto` settings as null, and a veto as a list of slugs. The name `none` is reserved, since `--veto none` uses it.
+- `profiles/<slug>/profile.json`: label, kind (`headphone` by default, `iem` or `speaker`, the last with its `channel`), settings (only changes from the defaults), the session selection (if not all of its own: session ids and profile slugs), profiles pooled in, the checkpoint (filters per ear, when it was made and on how many trials), the profile's own ends of the measured range (if it sets them), tone-generator marks, the listening level (`level_dbfs`: the last set on a level screen or in the tone generator, for every kind of session and the tone generator), and audition's volume (`audition_gain_db`). A consensus reference is stored in the settings as the string `consensus:slug,slug` (headphones and speakers together; each one's kind says which), with `auto` settings as null. The name `none` is reserved.
 - `profiles/<slug>/sessions/<timestamp>.json`: device, sample rate, EQ context (note and APO text), stimulus, level and level changes, gap, seed, scheduler settings (loudness matching and its cap among them), the measured range, final grid per ear, channel checks, sweep marks and the correction it played through, tone marks used, the preview EQ for verify sessions, a speaker block's ear, channel and position, and every trial. A trial records the ear (`LR` or `RL` for a cross-ear trial), both frequencies, the offset for each, play order, rove, answer, reaction times, replays, the fast flag, known EQ gains, level, and the undone, retake and peeked flags. The file is saved after every answer.
 - `profiles/<slug>/thresholds/<timestamp>.json`: threshold sessions (see "Threshold sessions"): task, device, stimulus, listening level, gap, seed, system volume, grid, the measured range, any known EQ, channel checks and every trial. A trial records the ear, frequency, level, kind, answer, interval, reaction times, replays, the fast, undone, retake and peeked flags, and any known EQ gain.
 - `profiles/<slug>/centring/<timestamp>.json`: centring sessions (see "Centring sessions"): device, stimulus, listening level, seed, the measured range, whether matching was on, any known EQ, channel checks and every trial.
@@ -1002,7 +932,7 @@ Criteria, measured over 14 to 21 simulated listeners for what's built. Code and 
 | 5 | **One speaker.** With speaker 2 only, any removal of $\mathrm{cup}$ is marked in the report as resting on one device | The report says when speaker evidence rests on one device. $\mathrm{cup}$ isn't removed (as in 3). With its 3 dB ripple taken as the default 1 dB, $T$ is left alone in 28 of 42, against 40 with both speakers | Met for the note; one speaker as coloured as this one disturbs $T$ |
 | 6 | **Low trust.** With `--speaker-colouration 6`, results match criterion 2 within 0.5 dB | 41 of 42 (median change 0.01 dB) | Met |
 | 7 | **Speaker model.** $L$ recovers the mean over positions within 1.5 dB RMS from 1 to 13 kHz, at both 20 × 24 and 8 × 60 trials. Its reported SD covers the error about 68% of the time over 50 simulated listeners. It also runs with the fixed $\tau_\text{pos}$ at half the true curve, to show how much a wrong assumption costs | With the listener's noise known (30 listeners): 0.88 dB RMS at 20 × 24 and 1.07 at 8 × 60, coverage 0.72 and 0.68; 0.60 to 0.65 at half the spread (see "Simulations for speakers"). The test runs the default plan, 15 × 32, for two listeners | Met |
-| 8 | **Rule and edge cases.** A two-profile consensus runs and warns, and every row of the veto table comes out as specified (unit tests on the rule alone). Three-headphone cases come out near the worked values | Every row of the table; the worked values; the two-profile warning | Met |
+| 8 | **Edge cases.** A two-profile consensus runs and warns. Three-headphone soft medians come out near the worked values | The worked values; the two-profile warning | Met |
 | 9 | **Seating spread.** With three sessions of about 110 trials per ear, a true $\tau_\text{seat}$ of 2 or 3 dB is recovered within a factor of 1.5, and a true $\tau_\text{seat}$ of zero isn't estimated above 1 dB | Over 40 simulated listeners each, each of the three values within a factor of 1.5 of a true 2 or 3 dB in 63% of cases (the two-value fit, measured the same way: 70%). True 0: $\tau_\text{lo}$ below 1 dB in 82% of runs, $\tau_\text{mid}$ in 32% and $\tau_\text{hi}$ in 52% (the prior's median above 5 kHz is 1.5 dB; the two-value fit's treble value: 67%) | Partly met |
 | 10 | **Coverage.** $L$'s reported SD covers the error about 68% of the time at 1, 3 and 8 sessions, and the consensus reference's SD does the same | $L$'s 1 SD covers 69%, 71% and 73% at 1, 3 and 8 sessions (30 listeners each); the consensus reference's SD, with $k$ and the weights held, is 0.95 of Monte Carlo's (median over 14 listeners; 0.92 to 0.99) | Met, a little conservative |
 | 11 | **Moving resonances.** A 9 dB resonance in two seatings of three is corrected within 2 dB of its median level. A resonance in one seating of three is dropped. With one session, a seating-specific resonance of up to about twice the prior's spread isn't corrected as confident | 9 dB in all three seatings: −8.0 dB. Over 20 listeners each: in two of three, median −5.0 dB (within 2 dB of −8 in 25% of runs; the two-value fit, −5.7 dB and 45%). In one of three: median 0.0 dB, with 1 dB or more of correction left in 15% of runs (two-value: 35%). 3 dB in one session: left alone in 80% | Partly met: the Gaussian deviation shrinks on-or-off resonances |
@@ -1012,18 +942,12 @@ For criterion 2, the table gives passes out of 42 headphone checks over 14 simul
 
 | Configuration | Standard | Broad | Contour | Moved |
 | --- | --- | --- | --- | --- |
-| Veto, fixed reference | 13 | 10 | 0 | 8 |
-| Pointwise veto, fixed reference | 15 | 10 | 2 | 7 |
 | Consensus of all three | 9 | 8 | 12 | 5 |
-| Consensus of all three, with veto | 13 | 8 | 13 | 10 |
-| Consensus of all three, with no-import veto | 14 | 9 | 13 | 9 |
-| Consensus of all three, with pointwise veto | 13 | 7 | 19 | 6 |
 | Consensus of the other two | 5 | 5 | 2 | 0 |
-| Consensus of the other two, with veto | 9 | 8 | 9 | 6 |
 
-Re-run on 2026-11-15 for the split consensus, with the `diffuse` fixed reference. Before the split, against ISO 226: the pointwise veto passed 29, 13, 2 and 12 and the veto 14, 9, 2 and 9; a consensus of all three smoothed over 1/2 octave passed 0, 0, 0 and 6, and unsmoothed 7, 3, 8 and 4. The fixed-reference rows changed with the reference (and the fit) since, not with the consensus. The split consensus alone beats the old smoothed and unsmoothed ones in every scenario but *moved*. With a veto on top it scores about as the old one did.
+Re-run on 2026-11-15 for the split consensus, with the `diffuse` fixed reference. Before the split, against ISO 226, a consensus of all three smoothed over 1/2 octave passed 0, 0, 0 and 6, and unsmoothed 7, 3, 8 and 4. The split consensus alone beats the old smoothed and unsmoothed ones in every scenario but *moved*.
 
-The scoring favours leaving things alone, and can't tell whether a move is right for a real ear. An import limit of 0 scores the same as 1.5 dB, within one pass.
+The scoring favours leaving things alone, and can't tell whether a move is right for a real ear.
 
 $\mathrm{hp}_2$'s 8.0 kHz dip and the listener's 8.4 kHz dip are 0.07 octave apart, inside the 1/12-octave stimulus, so they often can't be told apart.
 
@@ -1333,8 +1257,6 @@ Two other ways to stop the robust baseline tipping were tried and rejected:
 - **The treble is noisy.** Fit variability above about 8 kHz is high. Reseats and the seating model mitigate it; the correction range stops at 13.1 kHz by default and shouldn't go below 12 kHz unless the measured range itself stops short (a listener's hearing, say).
 - **Findings before 2026-11-14 used ISO 226 as the fixed reference**, and simulated listeners built on it. Since then the default and the simulated listeners' shape are `diffuse`. Results quoted "against ISO 226" weren't rerun.
 - **Equaliser's (macOS) handling of imported Q and filter mode is unverified.**
-- **The veto depends on detection.** Which features exist, and how wide they are, decides what matches, and a feature's own part can stay merged with a neighbour's. The pointwise mode avoids this, but its separate baselines make it sensitive to broad differences between headphones.
-- **Nothing says whether a veto's answer is right for a real ear.** The simulator can only check its own assumptions about what's shared.
 - **The consensus reference's $k$ is treated as fixed in its error bars.** $k$ depends on the data (through $v$ and the speakers' gain), but $E$'s covariance holds it, and the soft medians' weights, at their values. Monte Carlo with $k$ fixed agrees within about 10%; the extra spread from $k$ itself isn't counted.
 - **Speakers only reach the narrow part.** The 0.75-octave split puts part of any shared feature into the broad median, which speakers can't touch, so a wide coupling peak can only be partly removed. Narrowing the split would hand the speakers more, and more of their colouration with it. (Criterion 3's failure isn't this: its coupling peak isn't resolved in the headphone fits at all.)
 - **One speaker's colouration can pass for the listener's.** Its colouration can't be estimated without a second speaker; it's taken as 1 dB, and a colouration shaped like a headphone feature moves the gain however large it's assumed. The report says when the speaker evidence rests on one device.
@@ -1386,7 +1308,7 @@ This is the perceptual model with blocks as the groups. Per ear, the perceived l
 - With 32 trials a block can't pin down its own $u_g$. The model doesn't need it to: $L$'s uncertainty includes $\tau_\text{pos}^2$ divided by the number of positions. That's what "averaged, not rejected" means in practice.
 - $\tau_\text{pos}$ uses the three seating-spread values, fixed at 1, 2.1 and 4 dB at 5, 8 and 12 kHz (1 dB rising log-linearly to 4 dB). The fixed curve is an assumption, so the report labels it as one. It isn't estimated: with the noise borrowed from the headphones even slightly off, an estimate absorbs the difference (see "Simulations for speakers").
 - The noise, the balance prior and the shared baseline are as for a headphone. The balance prior suits a speaker at least as well: both ears hear the same speaker.
-- The result is a perceptual fit like any other ($\hat L$ with covariance). `report` shows its curve and features, with no filters and no preamp; `export`, `verify`, `audition` and `tone` refuse a speaker profile. In `compare` it's drawn dashed and doesn't count toward the alignment unless `--include-kind speaker` (or fewer than two headphones are compared). In a consensus reference it only gates the headphones' narrow part; it never counts toward a veto.
+- The result is a perceptual fit like any other ($\hat L$ with covariance). `report` shows its curve and features, with no filters and no preamp; `export`, `verify`, `audition` and `tone` refuse a speaker profile. In `compare` it's drawn dashed and doesn't count toward the alignment unless `--include-kind speaker` (or fewer than two headphones are compared). In a consensus reference it only gates the headphones' narrow part.
 
 The SD covers the sampling of positions and the judgment noise. It doesn't cover bias from the plan itself: 15 fixed directions aren't a random draw, so if they miss a region, nothing in the error bars shows that.
 

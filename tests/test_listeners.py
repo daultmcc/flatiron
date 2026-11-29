@@ -101,7 +101,7 @@ def test_renaming_a_profile_carries_references_with_it(data, capsys):
     _sim(Profile.open("C"), seed=3)
     _sim(Profile.open("D"), seed=4)
     assert main(["config", "A", "--sessions", "A,B"]) == 0  # A pools B
-    assert main(["config", "C", "--veto", "B"]) == 0
+    assert main(["config", "C", "-r", "consensus:B,D"]) == 0
     assert main(["config", "D", "-r", "consensus:B,C,D"]) == 0
     capsys.readouterr()
     assert main(["profiles", "rename", "B", "A"]) == 1 and "already a profile" in capsys.readouterr().out
@@ -113,7 +113,7 @@ def test_renaming_a_profile_carries_references_with_it(data, capsys):
     assert b.read()["label"] == "HD 600" and b.read()["slug"] == "hd-600"
     assert {s.profile for s in b.sessions()} == {"hd-600"}
     assert Profile("a").read()["pool"] == ["hd-600"] and profile_session_ids(Profile("a")) is None
-    assert profile_settings(Profile("c")).veto == ("hd-600",)
+    assert profile_settings(Profile("c")).reference == "consensus:hd-600,d"
     assert profile_settings(Profile("d")).reference == "consensus:hd-600,c,d"
     assert main(["report", "d", "-H"]) == 0  # the consensus still resolves
     assert main(["profiles", "rename", "hd-600", "hd 600"]) == 0  # same folder, new label
@@ -154,10 +154,10 @@ def test_comparisons_cross_listeners_and_consensus_does_not(data, capsys, tmp_pa
     assert main(["compare", "default/A", "bob/A"]) == 0
     out = capsys.readouterr().out
     assert "Comparing default/A, bob/A" in out
-    # A consensus or veto is about one listener's ears.
+    # A consensus is about one listener's ears.
     assert main(["config", "bob/C", "-r", "consensus:default/A"]) == 1
     assert "same listener" in capsys.readouterr().out
-    assert main(["config", "bob/C", "--veto", "A"]) == 0
+    assert main(["config", "bob/C", "-r", "consensus:A"]) == 0  # bob's A
     # report names the listener when there are several, on the page and in the terminal.
     capsys.readouterr()
     assert main(["report", "bob/A"]) == 0

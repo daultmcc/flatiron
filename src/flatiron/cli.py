@@ -143,7 +143,7 @@ def _current(prof):
 
     announce = [lambda: print("Fitting the new trials (a few seconds)...", flush=True)]
 
-    def on_fit():  # once, however many profiles (consensus members, voters) need refitting
+    def on_fit():  # once, however many profiles (consensus members) need refitting
         if announce:
             announce.pop()()
 
@@ -491,7 +491,7 @@ def _named(name: str):
 
 
 def _references_to(prof):
-    """Other profiles of the same listener that use this one (consensus, veto,
+    """Other profiles of the same listener that use this one (consensus,
     pooling), and the ones this one uses."""
     from flatiron.fit.run import profile_settings
     from flatiron.session.store import Profile
@@ -500,7 +500,7 @@ def _references_to(prof):
 
     def uses(p):
         st = profile_settings(p)
-        return set(st.consensus or ()) | set(st.veto or ()) | set(p.read().get("pool") or ())
+        return set(st.consensus or ()) | set(p.read().get("pool") or ())
 
     users = [p.read()["label"] for p in Profile.all(root) if p.slug != prof.slug and prof.slug in uses(p)]
     used = sorted(uses(prof) - {prof.slug})
@@ -509,7 +509,7 @@ def _references_to(prof):
 
 def _rename_references(root, old: str, new: str) -> list[str]:
     """Point every reference to profile slug `old` among the listener's
-    profiles (consensus, veto, pooling, session selection) at `new`. The
+    profiles (consensus, pooling, session selection) at `new`. The
     labels of the other profiles changed."""
     import copy
 
@@ -525,7 +525,7 @@ def _rename_references(root, old: str, new: str) -> list[str]:
         ref = st.get("reference")
         if isinstance(ref, str) and ref.startswith(CONSENSUS_PREFIX):
             st["reference"] = CONSENSUS_PREFIX + ",".join(sub(ref[len(CONSENSUS_PREFIX):].split(",")))
-        for holder, k in ((st, "veto"), (e, "pool"), (e, "sessions_used")):
+        for holder, k in ((e, "pool"), (e, "sessions_used")):
             if holder.get(k):
                 holder[k] = sub(holder[k])
         if e != d:
@@ -600,7 +600,7 @@ def cmd_profiles(args):
         old = prof.slug
         if slug != old:
             if slug in RESERVED:
-                print(f"{args.new!r} can't be a profile name: `config --veto none` uses it.")
+                print(f"{args.new!r} can't be a profile name: it's reserved.")
                 return 1
             if Profile(slug, listener.root).dir.exists():
                 print(f"There's already a profile {slug!r}.")
@@ -619,7 +619,7 @@ def cmd_profiles(args):
     if action == "delete":
         users, _ = _references_to(prof)
         if users:
-            print(f"Not deleted: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus, veto or "
+            print(f"Not deleted: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus or "
                   "pooled sessions). Change their settings first.")
             return 1
         n_s, n_t = len(prof.sessions()), _trial_count([prof])
@@ -644,10 +644,10 @@ def cmd_profiles(args):
         users, used = _references_to(prof)
         if users or used:
             if users:
-                print(f"Not moved: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus, veto or "
+                print(f"Not moved: {', '.join(users)} use{'s' if len(users) == 1 else ''} it (consensus or "
                       "pooled sessions). Change their settings first.")
             if used:
-                print(f"Not moved: it uses {', '.join(used)} (consensus, veto or pooled sessions), which stay "
+                print(f"Not moved: it uses {', '.join(used)} (consensus or pooled sessions), which stay "
                       f"with {listener.slug!r}. Reset those settings first (flatiron config NAME --reset ...).")
             return 1
         to.ensure()
@@ -875,18 +875,6 @@ FIT_OPTIONS = [
      dict(type=_auto_float, metavar="SD|auto",
           help="with speakers in the consensus: how far the headphones-only share may be off, as an SD (0.05 to 2). "
                "auto (the default): estimated from the speakers"), AUTO),
-    (("--veto",), "veto",
-     dict(metavar="PROFILE[,PROFILE]|none",
-          help="correct each feature toward the median of this profile's and those profiles' features there"), NAMES),
-    (("--veto-mode",), "veto_mode",
-     dict(choices=("feature", "pointwise"),
-          help="feature (default): toward the median feature; pointwise: frequency by frequency, by what exceeds "
-               "the median of the residuals, never past zero")),
-    (("--veto-import",), "veto_import_db",
-     dict(type=float, help="where the median feature is somewhere else, the most the veto may add (dB); 0: nothing")),
-    (("--veto-softness",), "veto_softness",
-     dict(type=float, help="above 0, the feature veto weighs its candidates instead of picking one, with no sharp "
-                           "edges; 0: all or nothing")),
     (("--balance",), "balance",
      dict(type=float, help="strength of the prior that the ears are alike, as a multiple of the default SDs "
                            "(1.5 dB below 5 kHz, 3 above 8 kHz): larger is looser; 0: each ear on its own")),
@@ -1343,10 +1331,6 @@ def _config_profile(args, reset):
         from pathlib import Path
 
         changes["reference"] = str(Path(changes["reference"]).expanduser().resolve())
-    if changes.get("veto"):
-        changes["veto"] = _slug_list(changes["veto"], "veto", prof.dir.parent.parent)
-        if changes["veto"] is None:
-            return 1
     own = prof.measured_override
     if any(v is not None for v in measured.values()):
         own.update({end: float(v) for end, v in measured.items() if v is not None})
@@ -1368,12 +1352,6 @@ def _config_profile(args, reset):
     if args.smooth_oct is not None and new.method != "smooth":
         print("--smooth-width only applies with --method smooth (nothing changed).")
         return 1
-    if (args.veto_mode is not None or args.veto_import_db is not None or args.veto_softness is not None) and not new.veto:
-        print("--veto-mode, --veto-import and --veto-softness only apply with --veto (nothing changed).")
-        return 1
-    if args.veto_import_db is not None and new.veto_mode != "feature":
-        print("--veto-import only applies with --veto-mode feature (nothing changed).")
-        return 1
     if new.consensus_broad == "diffuse" and not new.threshold_fit:
         print("--consensus-broad diffuse needs --threshold-fit"
               + (": set --consensus-broad median first" if args.threshold_fit is False else "")
@@ -1393,15 +1371,13 @@ def _config_profile(args, reset):
         selection = _session_selection(prof, args.sessions)
         if selection is None:
             return 1
-    if "reference" in changes or "veto" in changes:
+    if "reference" in changes:
         # Checked here too, so a bad list never gets saved. Only when one's being
         # set: --reset sessions has to work on a profile pooling has put in conflict.
-        from flatiron.fit.run import consensus_members, veto_members
+        from flatiron.fit.run import consensus_members
 
         try:
             consensus_members(prof, new)
-            if new.veto and not veto_members(prof, new):
-                raise ValueError("--veto needs at least one other profile.")
         except ValueError as e:
             print(f"{e} (nothing changed)")
             return 1
@@ -1428,10 +1404,6 @@ def _config_profile(args, reset):
     if new.threshold_fit and (changes.keys() & {"threshold_fit", "reference", "consensus_broad"}):
         for w in _anchor_notes(prof, new):
             print(w)
-    if new.consensus and new.veto and (not old.consensus or not old.veto):
-        from flatiron.report.html import VETO_WITH_CONSENSUS
-
-        print(VETO_WITH_CONSENSUS)
     if selection is not None:
         pool, used = selection
         prof.update(pool=pool or None, sessions_used=used)
@@ -1456,8 +1428,7 @@ def _config_profile(args, reset):
                   "   (unused without a consensus reference)" if f in CONSENSUS_FIELDS and not st.consensus else
                   "   (unused without a speaker in the consensus)" if f in SPEAKER_FIELDS
                   and not _consensus_speakers(st, prof.dir.parent.parent) else
-                  "   (unused without --veto)" if f in ("veto_mode", "veto_import_db", "veto_softness") and not st.veto
-                  else "   (unused with --threshold-fit)" if f == "phon" and st.threshold_fit and st.reference in ANCHORED
+                  "   (unused with --threshold-fit)" if f == "phon" and st.threshold_fit and st.reference in ANCHORED
                   else "   (unused without a consensus reference)" if f == "consensus_broad" and not st.consensus
                   else "")
         print(f"  {mark} {_option_name(flags):20} {_show(st, f)}{dflt}{unused}")
@@ -1515,9 +1486,6 @@ def _print_fit(prof, pf):
         rej = [x for x in c.features if not x.accepted and x.reason == "most seatings show little of it"]
         if rej:
             print("  Dropped (few seatings show it): " + ", ".join(f"{x.fc:.0f} Hz" for x in rej))
-        vetoed = [x for x in c.features if x.veto is not None and not x.accepted]
-        if vetoed:
-            print("  Left alone by the veto: " + ", ".join(f"{x.fc:.0f} Hz" for x in sorted(vetoed, key=lambda x: x.fc)))
         unsure = ambiguous_features(c)
         if unsure:
             print("  Baseline uncertain under: " + ", ".join(f"{x.fc:.0f} Hz" for x in unsure)
@@ -1548,9 +1516,7 @@ def _print_speaker(prof, pf):
 
 
 def _correction_of(f) -> float:
-    if f.veto is not None:
-        return 0.0 if not f.accepted else f.veto.correction_db
-    return -f.peak_db * f.weight if f.correction_db is None else f.correction_db
+    return -f.peak_db * f.weight
 
 
 def _compare_references(spec: str | None, threshold: bool) -> dict | None:

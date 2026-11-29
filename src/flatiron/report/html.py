@@ -71,19 +71,6 @@ def _picture(data_light: bytes, data_dark: bytes, alt: str) -> str:
             f'<img src="{_png(data_light)}" alt="{html.escape(alt)}"></picture></div>')
 
 
-def veto_line(f) -> str:
-    """What a feature's veto saw, in a line."""
-    v = f.veto
-    seen = ", ".join(f"{c.label} {c.height_db:+.1f} dB at {c.fc:,.0f} Hz" if c.present else f"{c.label} nothing"
-                     for c in v.candidates)
-    if v.weighed:
-        mix = ", ".join(f"{c.label if c.present else 'nothing'} {w:.0%}" for c, w in zip(v.weighed, v.weights) if w >= 0.005)
-        return f"{seen}; weighed: {mix}"
-    if v.median is None:
-        return f"{seen}; median: nothing there"
-    return f"{seen}; median: {v.median.height_db:+.1f} dB at {v.median.fc:,.0f} Hz" + (" (elsewhere)" if v.moved else "")
-
-
 REASONS = {"most seatings show little of it": "few seatings show it",
            "outside the correction range": "out of range",
            "broad: kept as tonality (correct it with --broad-strength)": "kept as tonality",
@@ -112,23 +99,18 @@ def _reason(f) -> str:
     return "yes" + (f" ({', '.join(parts)})" if parts else "")
 
 
-def _features_table(feats, veto=False, speaker=False):
+def _features_table(feats, speaker=False):
     rows = [(f"{f.fc:,.0f}", f"{f.width_oct:.2f}", f"{f.peak_db:+.1f}", f"{f.z:.1f}",
              "" if f.level_sd is None else f"{f.level_sd:.2f}",
              "" if f.seat_spread is None else f"{f.seat_spread:.2f}",
-             *(("" if f.veto is None else veto_line(f),
-                "" if f.veto is None else f"{f.veto.correction_db:+.1f}",) if veto else ()),
              _reason(f))
             for f in sorted(feats, key=lambda f: f.fc)]
     head = ["Fc (Hz)", "width (oct)", "level (dB)", "z", "level SD", "position spread" if speaker else "seating spread"]
     numeric = tuple(range(0, len(head)))
-    if veto:
-        head += ["veto", "corrected (dB)"]
     return _table(head + ["significant" if speaker else "corrected"], rows, numeric)
 
 
 KEPT_AT_HZ = (2000.0, 4000.0, 7000.0, 11000.0)
-VETO_WITH_CONSENSUS = "Warning: the veto is on with a consensus reference, so it mostly just makes the correction smaller."
 
 
 ANCHORED_TEXT = {"diffuse": "diffuse field at threshold (ISO 389-7), plus your loudness-threshold gap",
@@ -185,14 +167,6 @@ def reference_notes(pf: ProfileFit, kept: bool = False) -> list[str]:
 def method_notes(pf: ProfileFit) -> list[str]:
     st = pf.correction.settings
     out = []
-    if st.consensus and st.veto:
-        out.append(VETO_WITH_CONSENSUS)
-    if st.veto:
-        who = ", ".join(st.veto)
-        out.append(f"Veto: pointwise, against {who}" if st.veto_mode == "pointwise" else
-                   f"Veto: each feature, against {who} (adding at most {st.veto_import_db:g} dB)")
-        if len(st.veto) == 1:
-            out.append("Warning: with one other profile, the veto's median is just the average.")
     if st.method == "match":
         out.append("Method: match (experimental): the whole curve is corrected; features listed are only what's "
                    "significant.")
@@ -391,8 +365,7 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
         for kind, title in ((NARROW, "Narrow"), (BROAD, "Broad")):
             feats = [x for x in c.features if x.kind == kind and (x.accepted or abs(x.z) >= 1.5)]
             col.append(f"<h4>{title}</h4>")
-            col.append(_features_table(feats, not speaker and bool(st.veto) and st.veto_mode == "feature",
-                                       speaker) if feats else '<p class="muted">None.</p>')
+            col.append(_features_table(feats, speaker) if feats else '<p class="muted">None.</p>')
         unsure = ambiguous_features(c)
         if unsure:
             where = ", ".join(f"{x.fc:,.0f} Hz" for x in unsure)
