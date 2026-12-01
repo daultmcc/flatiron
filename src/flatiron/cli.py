@@ -1488,7 +1488,7 @@ def _config_profile(args, reset):
 
 
 def _print_fit(prof, pf):
-    from flatiron.report.html import (ambiguous_features, fitted_values, listener_prefix, reason_parts,
+    from flatiron.report.html import (ambiguous_features, clip_notes, fitted_values, listener_prefix, reason_parts,
                                       reference_description, reference_notes, top_notes)
     from flatiron.report.plots import EAR_NAMES
 
@@ -1528,6 +1528,8 @@ def _print_fit(prof, pf):
                   + " (part may be tonality)")
         for lo, hi, m in c.left_out:
             print(f"  Out of bands, left uncorrected: {lo:.0f}-{hi:.0f} Hz (up to {m:.1f} dB)")
+        for kind, spans in clip_notes(c):
+            print(f"  {kind} capped: {spans.replace('–', '-')}")
 
 
 def _print_speaker(prof, pf):

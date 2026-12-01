@@ -755,3 +755,15 @@ def test_the_joint_baseline_is_the_default_and_other_methods_ignore_it():
     assert CorrectionSettings().baseline == "joint"
     for m in ("smooth", "match"):
         CorrectionSettings(method=m)  # no baseline of that kind there, so nothing to refuse
+
+
+def test_the_caps_clipping_a_correction_are_reported():
+    from flatiron.report.html import clip_notes
+
+    fit = _many_features()  # peaks up to 8 dB, so cuts up to about 8 dB
+    c = correct_ear("L", fit, CorrectionSettings(reference="none", consistency=False, max_cut_db=4))
+    assert any(abs(np.log2(np.sqrt(a * b) / 8400)) < 0.3 and w < -6 and ap == pytest.approx(-4, abs=0.01)
+               for a, b, w, ap in c.clipped)
+    assert [k for k, _ in clip_notes(c)] == ["Cut"]
+    c = correct_ear("L", fit, CorrectionSettings(reference="none", consistency=False))
+    assert not c.clipped

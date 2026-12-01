@@ -348,6 +348,19 @@ def tilt_text(pf: ProfileFit) -> str | None:
     return "Tilt relative to reference: " + " · ".join(f"{EAR_NAMES[e]} {t:+.2f} dB/oct" for e, t in tilts.items())
 
 
+def clip_notes(c) -> list[tuple[str, str]]:
+    """Where the boost and cut caps clipped the correction: ("Boost" or "Cut",
+    the spans with what was wanted and what's applied)."""
+    out = []
+    for kind, sel in (("Boost", lambda w: w > 0), ("Cut", lambda w: w < 0)):
+        spans = [(a, b, w, ap) for a, b, w, ap in c.clipped if sel(w)]
+        if spans:
+            out.append((kind, ", ".join(
+                (f"{a:,.0f} Hz" if round(a) == round(b) else f"{a:,.0f}–{b:,.0f} Hz")
+                + f" ({w:+.1f} dB wanted, {ap:+.1f} applied)" for a, b, w, ap in spans)))
+    return out
+
+
 def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> Path:
     corr = pf.correction
     st = corr.settings
@@ -425,6 +438,8 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
             if c.left_out:
                 spans = ", ".join(f"{a:,.0f}–{b:,.0f} Hz (up to {m:.1f} dB)" for a, b, m in c.left_out)
                 col.append(f'<p class="note">Out of bands ({st.bands}), left uncorrected: {html.escape(spans)}.</p>')
+            for kind, spans in clip_notes(c):
+                col.append(f'<p class="note">{kind} capped: {html.escape(spans)}.</p>')
             cols.append("".join(col))
         out.append(_columns(cols))
 

@@ -219,6 +219,8 @@ class EarCorrection:
     # taken out of both L and E here, so the curve shown is the measured
     # response at threshold and the reference has no g in it (L − E is the same).
     anchor: Anchor | None = None
+    # Where the boost or cut caps clipped the correction (see clipped_spans).
+    clipped: list[tuple[float, float, float, float]] = field(default_factory=list)
 
     @property
     def filters(self) -> list[PeakingFilter]:
@@ -241,8 +243,10 @@ def taper(freqs, f_lo, f_hi, width_lo_oct, width_hi_oct) -> np.ndarray:
     return 0.5 * (1 - np.cos(np.pi * np.minimum(up, down)))
 
 
-def build_target(features, R, settings: CorrectionSettings) -> np.ndarray:
-    c = np.zeros_like(R)
+def build_target(features, R, settings: CorrectionSettings, wanted: bool = False):
+    """The correction on the grid; wanted: also what it would be without the
+    boost and cut caps."""
+    c, w = np.zeros_like(R), np.zeros_like(R)
     for f in features:
         if not f.accepted or (f.kind == BROAD and settings.preserve_tonality):
             continue
@@ -250,7 +254,28 @@ def build_target(features, R, settings: CorrectionSettings) -> np.ndarray:
         strength = settings.broad_strength if f.kind == BROAD else 1.0
         seg = -(R[f.span] if f.residual is None else f.residual) * f.scale * f.weight
         c[f.span] += np.maximum(np.minimum(seg, boost) * strength, -settings.max_cut_db)
-    return c
+        w[f.span] += seg * strength
+    return (c, w) if wanted else c
+
+
+def clipped_spans(g, wanted, applied, f_lo, f_hi, tol_db) -> list[tuple[float, float, float, float]]:
+    """Stretches within [f_lo, f_hi] where the caps took more than tol_db off
+    the correction: (f_lo, f_hi, wanted, applied) in Hz and dB, at the point
+    clipped most."""
+    off = np.abs(wanted - applied)
+    over = (off > tol_db) & (g >= f_lo) & (g <= f_hi)
+    out, i = [], 0
+    while i < g.size:
+        if not over[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < g.size and over[j + 1] and np.sign(wanted[j + 1]) == np.sign(wanted[i]):
+            j += 1
+        k = i + int(np.argmax(off[i:j + 1]))
+        out.append((float(g[i]), float(g[j]), float(wanted[k]), float(applied[k])))
+        i = j + 1
+    return out
 
 
 def broad_regions(feats: list[Feature], R, R_sd, settings: CorrectionSettings) -> list[list[Feature]]:
@@ -537,11 +562,12 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
             f.accepted = False
             f.reason = "outside the correction range"
     if smooth:
-        C = np.clip(-R, -settings.max_cut_db, settings.max_boost_narrow_db)
+        C, C_wanted = np.clip(-R, -settings.max_cut_db, settings.max_boost_narrow_db), -R
     elif match:
-        C = np.clip(-R, -settings.max_cut_db, settings.max_boost_broad_db)
+        C, C_wanted = np.clip(-R, -settings.max_cut_db, settings.max_boost_broad_db), -R
     else:
-        C = build_target(feats, R, settings)
+        C, C_wanted = build_target(feats, R, settings, wanted=True)
+    clipped = clipped_spans(g, C_wanted, C, settings.f_lo, settings.f_hi, settings.fit_tol_db)
     freqs = log_grid(g[0], g[-1], FINE_STEP_OCT)
     m = interp_matrix(g, freqs)
     # Fade out beyond the range, within the measured margin (850 Hz-15 kHz by default).
@@ -599,7 +625,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     return EarCorrection(ear, g, L_out, L_sd, E_out, base.values, R, R_sd, feats, C, freqs, target, sd, ff,
                          left, checked, session_R,
                          [] if fit.group_trials is None else [int(n) for n in fit.group_trials if n],
-                         comp, fixed, consensus, base.sd, anchor)
+                         comp, fixed, consensus, base.sd, anchor, clipped)
 
 
 def consensus_references(splits: dict[str, SplitConsensus], settings: CorrectionSettings, key: str = "",
@@ -678,6 +704,7 @@ class Correction:
                 "chi2": c.fit.chi2,
                 "budget_bound": c.fit.budget_bound,
                 "left_out": c.left_out,
+                "clipped": c.clipped,
                 "curve": {"freq": c.grid.tolist(), "L": c.L.tolist(), "sd": c.L_sd.tolist()},
                 "features": [
                     {"fc": f.fc, "kind": f.kind, "peak_db": f.peak_db, "width_oct": f.width_oct,
