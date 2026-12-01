@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import re
 
 import numpy as np
@@ -107,6 +108,43 @@ def test_the_other_ears_errors_reach_the_residual():
     assert np.all(np.diag(b["L"].cov(fits["L"].cov)) > np.diag(own))
 
 
+def test_the_covariance_between_the_ears_reaches_the_residual():
+    """With the two-ear fit's covariance between the ears, a shared baseline's
+    residual covariance is still (I − J) Σ (I − J)ᵀ over both ears stacked, the
+    cross-ear block included; it differs from taking the ears as independent."""
+    from flatiron.fit.pipeline import ears_data
+
+    fits, n = _two_ears(), G.size
+    X = 0.4 * fits["L"].cov  # a correlation of 0.4 at each point
+    fits["L"].ear_cross, fits["R"].ear_cross = X, X.T
+    st = CorrectionSettings(reference="none", baseline="robust")
+    data = ears_data(fits, st)
+    assert np.allclose(data.cov[:n, n:], X) and data.c_cov is None
+    b = shared_bases(data.inputs, st, data.cov)
+    J = fit_shared_baseline([G, G], [data.inputs[e].D for e in "LR"], [data.inputs[e].sd for e in "LR"], 1.0,
+                            st.baseline_penalty).smoother
+    full = (np.eye(2 * n) - J) @ data.cov @ (np.eye(2 * n) - J).T
+    alone = shared_bases(data.inputs, st)
+    for e, sl in (("L", slice(0, n)), ("R", slice(n, None))):
+        assert np.allclose(b[e].cov(data.inputs[e].cov_D), full[sl, sl])
+        assert not np.allclose(alone[e].cov(data.inputs[e].cov_D), full[sl, sl])
+        assert np.allclose(b[e].err, np.sqrt(np.diag(J @ data.cov @ J.T))[sl])
+
+
+def test_an_anchored_reference_shares_its_error_between_the_ears():
+    """Both ears' anchored references carry the same gap, so its error is
+    common to them."""
+    from flatiron.fit.pipeline import ears_data
+    from flatiron.fit.reference import Anchor
+
+    knots = (1000.0, 4000.0, 16000.0)
+    anchor = Anchor(knots, (0.0, 5.0, 15.0), tuple(map(tuple, np.diag([0.5, 1.0, 2.0]) ** 2)))
+    fits, n = _two_ears(), G.size
+    data = ears_data(fits, CorrectionSettings(reference="diffuse"), anchor=anchor)
+    assert np.allclose(data.cov[:n, n:], anchor.cross_on(G, G))
+    assert np.allclose(ears_data(fits, CorrectionSettings(reference="diffuse")).cov[:n, n:], 0)
+
+
 def test_each_session_takes_the_other_ears_deviation_in_that_session():
     from flatiron.fit.pipeline import _group_curves
 
@@ -150,6 +188,27 @@ def test_the_tonality_balance_takes_the_features_out_of_c_p(gain):
         assert abs(c - gain) > 0.5
         assert abs(value - gain) < 0.25 and 0.19 < sd < 1.0
     assert correct({e: _fit_of(f.L) for e, f in fits.items()}, CorrectionSettings(reference="none")).balance is None
+
+
+def test_the_tonality_balance_sd_takes_the_ears_covariance_and_c_ps():
+    """The features' part of the balance, m_L·R_L − m_R·R_R, is surer when the
+    ears' errors move together; and c_p's covariance with the curves enters."""
+    fits = {"L": _fit_of(-1.0 * X + bump(6000, 0.3, -8.0), sd=0.6), "R": _fit_of(-1.0 * X, sd=0.6)}
+    for f in fits.values():
+        f.interaural = {"c_db": 0.0, "c_sd": 0.0, "ref_hz": [1000.0, 13000.0]}
+    st = CorrectionSettings(reference="none", baseline="robust")
+    alone = correct(fits, st).balance[1]
+    fits["L"].ear_cross = 0.6 * fits["L"].cov
+    fits["R"].ear_cross = fits["L"].ear_cross.T
+    tied = correct(fits, st).balance[1]
+    assert tied < 0.8 * alone
+    # c_p rising with the left curve's treble and falling with the right's
+    # moves with the features' part, which the subtraction cancels.
+    up = np.where(G > 6000, 0.05, -0.05)
+    fits["L"].extra_cross, fits["R"].extra_cross = up[:, None], -up[:, None]
+    for f in fits.values():
+        f.interaural["c_sd"] = 0.3
+    assert correct(fits, st).balance[1] != correct({**fits, "L": replace(fits["L"], extra_cross=None)}, st).balance[1]
 
 
 # -- features --------------------------------------------------------------

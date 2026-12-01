@@ -244,24 +244,25 @@ def _cov_root(C: np.ndarray) -> np.ndarray:
     return V * np.sqrt(np.clip(ev, 0.0, None))
 
 
-def averaged_jacobian(grids: list[np.ndarray], data: list[np.ndarray], covs: list[np.ndarray],
+def averaged_jacobian(grids: list[np.ndarray], data: list[np.ndarray], cov: np.ndarray,
                       max_width_oct: float, penalty: float = 0.1, refits: int = NOISE_REFITS,
                       draws: int = NOISE_DRAWS) -> np.ndarray:
     """The joint baseline's Jacobian averaged over the data's own error:
-    E[J(D + e)], e ~ N(0, Σ) with each ear's Σ (the ears independent), from
+    E[J(D + e)], e ~ N(0, cov), cov over all the ears' points stacked, from
     refits to fixed random perturbations. The local J describes the
     baseline's response to an infinitesimal change; where a point sits near the
     edge between tonality and feature it's steeper (or flatter) than the
     response to a change the size of the data's error, which the residual's
     covariance is about. The error bars stay the data's own in every refit."""
-    sd = [np.sqrt(np.clip(np.diag(C), 1e-12, None)) for C in covs]
-    roots = [_cov_root(C) for C in covs]
-    n = sum(g.size for g in grids)
-    z = np.random.default_rng(NOISE_SEED).standard_normal((refits, n))
     ends = np.cumsum([0] + [g.size for g in grids])
+    sd_all = np.sqrt(np.clip(np.diag(cov), 1e-12, None))
+    sd = [sd_all[a:b] for a, b in zip(ends[:-1], ends[1:])]
+    A = _cov_root(cov)
+    n = A.shape[0]
+    z = np.random.default_rng(NOISE_SEED).standard_normal((refits, n))
     J = np.zeros((n, n))
     for zk in z:
-        e = [A @ zk[a:b] for A, a, b in zip(roots, ends[:-1], ends[1:])]
-        J += fit_shared_joint_baseline(grids, [d + x for d, x in zip(data, e)], sd, max_width_oct,
-                                       penalty, draws=draws).jacobian
+        e = A @ zk
+        J += fit_shared_joint_baseline(grids, [d + e[a:b] for d, a, b in zip(data, ends[:-1], ends[1:])], sd,
+                                       max_width_oct, penalty, draws=draws).jacobian
     return J / refits

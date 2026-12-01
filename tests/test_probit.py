@@ -394,6 +394,27 @@ def test_the_balance_prior_pulls_equal_ears_together_and_keeps_a_large_real_diff
     assert d(out) > 0.45 * d(fits) and d(out) > 4.0
 
 
+def test_the_two_ear_fit_keeps_the_covariance_between_the_ears():
+    """The prior that the ears are alike ties their errors together; the fit
+    keeps that covariance (each curve in its own gauge). A weak prior leaves
+    the ears all but independent."""
+    from flatiron.model.hierarchical import fit_balanced
+    from flatiron.model.probit import BalancePrior
+
+    trials, fits, _ = _two_ears()
+    out = fit_balanced(trials, fits)
+    X = out["L"].ear_cross
+    assert X.shape == (out["L"].grid.size, out["R"].grid.size) and np.allclose(out["R"].ear_cross, X.T)
+    assert np.allclose(X.sum(axis=0), 0, atol=1e-8) and np.allclose(X.sum(axis=1), 0, atol=1e-8)  # the gauges
+    gl, gr = out["L"].grid, out["R"].grid
+    j = np.array([np.argmin(np.abs(gr - f)) for f in gl])
+    i = np.flatnonzero(np.abs(gr[j] / gl - 1) < 1e-6)  # the frequencies both grids have
+    corr = lambda o: o["L"].ear_cross[i, j[i]] / (o["L"].sd[i] * o["R"].sd[j[i]])
+    assert np.median(corr(out)) > 0.2
+    assert np.abs(corr(fit_balanced(trials, fits, BalancePrior(100.0, 100.0)))).max() < 0.05
+    assert out["L"].extra_cross is None  # no extra parameters
+
+
 def _profile_sets(n, sigma0, seed=0):
     """Three 'profiles' of one listener: different curves, two sessions each."""
     g = log_grid(1000, 8000)

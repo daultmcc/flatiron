@@ -161,6 +161,11 @@ class ProbitFit:
     # The two-ear fit's cross-ear, centring and threshold terms, when used
     # (fit/interaural.py): the profile's balance c_p, the listener's bias b, counts.
     interaural: dict | None = None
+    # From a two-ear fit (model/hierarchical.py, fit_joint): Cov(L, the other
+    # ear's L), both in their mean-zero gauge, and Cov(L, the fit's extra
+    # parameters, in order: c_p first for a profile's own fit). None otherwise.
+    ear_cross: np.ndarray | None = None
+    extra_cross: np.ndarray | None = None
     pitch: tuple = PITCH_ZERO  # the pitch bias the fit allowed for (Noise.pitch)
 
     @property

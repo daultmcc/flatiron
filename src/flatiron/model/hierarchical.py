@@ -672,6 +672,14 @@ def fit_joint(blocks: list[tuple], extra: Extra | None = None, all_groups: bool 
             res[e] = _result(m, ai, vs[i], m.objective(ai, vs[i]), fac, fits[e].converged and ok,
                              fits[e].tau_fitted, len(trials[e]), all_groups, Sinv[s:t, s:t])
             i += 1
+        # The covariances the ear-by-ear results leave out: between the two
+        # curves (each projected onto its gauge) and with the extra parameters.
+        lv = [np.arange(cut[j], cut[j] + m.n) for j, m in enumerate(ms)]
+        P = [np.eye(m.n) - 1.0 / m.n for m in ms]
+        for j, e in enumerate(ears):
+            res[e].ear_cross = P[j] @ Sinv[np.ix_(lv[j], lv[1 - j])] @ P[1 - j]
+            if n_x:
+                res[e].extra_cross = P[j] @ Sinv[lv[j], start:]
         out.append(res)
     return JointResult(out, a[start:].copy(), Sinv[start:, start:].copy(), a, ok, float(val), logdet)
 

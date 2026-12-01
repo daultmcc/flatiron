@@ -9,13 +9,15 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
+from scipy.linalg import block_diag
 
 from flatiron.audio.biquad import PeakingFilter
 from flatiron.fit.baseline import fit_baseline, fit_shared_baseline, split
 from flatiron.fit.decompose import averaged_jacobian, fit_joint_baseline, fit_shared_joint_baseline
-from flatiron.fit.consensus import EarConsensus, SplitConsensus, builtin_broad, ear_reference, shares
+from flatiron.fit.consensus import SPLIT_OCT, EarConsensus, SplitConsensus, builtin_broad, ear_reference, shares
 from flatiron.fit.features import BROAD, NARROW, Feature, GroupCurve, find_features, seating_step
 from flatiron.fit.filters import FilterBounds, FilterFit, fit_filters, preamp_db, response
+from flatiron.fit.gap import hats
 from flatiron.fit.features import weighted_median
 from flatiron.fit.reference import ANCHORED, CONSENSUS_PREFIX, SPEAKER_PREFIX, Anchor, reference
 from flatiron.model.grid import (MEASURE_HI, MEASURE_LO, interp_matrix, local_linear_smoother, log_grid,
@@ -232,7 +234,6 @@ class EarCorrection:
     # The baseline's SD from the data's error, through J (both ears' data, for a
     # shared one): how far it would move with other data. None without a baseline.
     baseline_err: np.ndarray | None = None
-    R_cov: np.ndarray | None = None  # the residual's covariance (R_sd is its diagonal)
 
     @property
     def filters(self) -> list[PeakingFilter]:
@@ -340,24 +341,20 @@ class _Base:
     values: np.ndarray  # the baseline of D
     J: np.ndarray  # its Jacobian in D: the residual is (I − J) D to first order (exactly, if it's linear)
     sd: np.ndarray | None = None  # posterior SD (joint only)
-    # Shared with the other ear: its part of the residual's covariance, J_o Σ_o J_oᵀ
-    # (the ears' errors taken as independent), and of each session's curve, by
-    # session id: (shift of the residual, its covariance, its deviation's covariance).
+    err: np.ndarray | None = None  # its SD from the data's error, through J (both ears', for a shared one)
+    # Shared with the other ear: the rest of this ear's residual covariance (the
+    # other ear's error, and its covariance with this ear's), and of each
+    # session's curve, by session id: (shift of the residual, its covariance,
+    # its deviation's covariance).
     other_cov: np.ndarray | None = None
     other_groups: dict = field(default_factory=dict)
-    # Shared, on the left ear's: Cov(R_L, R_R), through the baseline.
-    cross_cov: np.ndarray | None = None
+    # Shared: I − J over both ears' points stacked (the residuals' response to
+    # all the data), and each ear's slice of them.
+    stack: tuple | None = None
 
     @property
     def M(self) -> np.ndarray:
         return np.eye(self.J.shape[0]) - self.J
-
-    def err(self, cov_D: np.ndarray) -> np.ndarray:
-        """The baseline's SD from the data's error (cov_D: this ear's), the other ear's included."""
-        v = np.einsum("ij,jk,ik->i", self.J, cov_D, self.J)
-        if self.other_cov is not None:
-            v = v + np.diag(self.other_cov)
-        return np.sqrt(np.clip(v, 0.0, None))
 
     def cov(self, cov_D: np.ndarray) -> np.ndarray:
         """The residual's covariance."""
@@ -365,22 +362,27 @@ class _Base:
         return own if self.other_cov is None else own + self.other_cov
 
 
+def _sd_through(J: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    return np.sqrt(np.clip(np.einsum("ij,jk,ik->i", J, cov, J), 0.0, None))
+
+
 def _baseline(g, D, cov_D, settings: CorrectionSettings) -> _Base:
-    """D's baseline. The robust one and the smooth method's are linear smoothers
-    S (J = S), fixed at their final weights; the joint one is nonlinear in D."""
+    """D's baseline, the ear on its own. The robust one and the smooth method's
+    are linear smoothers S (J = S), fixed at their final weights; the joint one
+    is nonlinear in D."""
     sd_D = np.sqrt(np.clip(np.diag(cov_D), 1e-12, None))
     if settings.method == "match":
         return _Base(np.zeros(g.size), np.zeros((g.size, g.size)))
     if settings.method == "smooth":
         S = local_linear_smoother(g, settings.smooth_oct, np.gradient(np.log2(g)) / sd_D**2)
-        return _Base(S @ D, S)
+        return _Base(S @ D, S, err=_sd_through(S, cov_D))
     if settings.baseline == "joint":
         j = fit_joint_baseline(g, D, sd_D, settings.max_width_oct, settings.baseline_penalty)
-        J = (averaged_jacobian([g], [D], [cov_D], settings.max_width_oct, settings.baseline_penalty)
+        J = (averaged_jacobian([g], [D], cov_D, settings.max_width_oct, settings.baseline_penalty)
              if settings.baseline_error == "averaged" else j.jacobian)
-        return _Base(j.values, J, j.sd)
+        return _Base(j.values, J, j.sd, _sd_through(J, cov_D))
     S = fit_baseline(g, D, sd_D, settings.max_width_oct, settings.baseline_penalty).smoother
-    return _Base(S @ D, S)
+    return _Base(S @ D, S, err=_sd_through(S, cov_D))
 
 
 _SHARED_CACHE: OrderedDict = OrderedDict()
@@ -422,19 +424,88 @@ def ear_input(fit: ProbitFit, settings: CorrectionSettings, consensus: EarConsen
     return EarInput(fit, fit.L + response(list(fixed or []), g) - E, cov)
 
 
-def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> dict[str, _Base]:
+def _own_map(g: np.ndarray, consensus: EarConsensus | None) -> np.ndarray:
+    """How D moves with the ear's own curve L: D = L − E, and a consensus member's
+    own curve is in E too (E = A Gᵀ L + the rest, with its weights held fixed)."""
+    if consensus is None or consensus.G is None:
+        return np.eye(g.size)
+    return np.eye(g.size) - interp_matrix(consensus.grid, g) @ consensus.G.T
+
+
+def _shared_reference_cov(grids: dict[str, np.ndarray], settings: CorrectionSettings,
+                          consensus: dict[str, EarConsensus] | None, anchor: Anchor | None) -> np.ndarray | None:
+    """Cov(E_L, E_R) from what both ears' references share: an anchored
+    reference's gap (the same in both), directly or as a consensus's or speaker
+    reference's built-in broad part. The members' own errors are left out."""
+    if anchor is None:
+        return None
+    if not consensus:
+        if settings.reference not in ANCHORED:
+            return None
+        return anchor.cross_on(grids["L"], grids["R"])
+    if any(consensus[e].broad_source == "measured" for e in ("L", "R")):
+        return None
+    K = {}
+    for e in ("L", "R"):
+        cg = consensus[e].grid
+        S = local_linear_smoother(cg, SPLIT_OCT, np.gradient(np.log2(cg)))  # as builtin_broad splits it
+        K[e] = interp_matrix(cg, grids[e]) @ S @ hats(cg, anchor.knots_hz)
+    return K["L"] @ np.asarray(anchor.cov) @ K["R"].T
+
+
+@dataclass
+class EarsData:
+    """Both ears' D for one profile, stacked (left first), with their full
+    covariance: each ear's own, and between the ears what the two-ear fit
+    gives the curves (DESIGN.md, "Channel balance") and what the references
+    share. c_cov: Cov(D, c_p) where the fit has c_p (else None)."""
+    inputs: dict[str, EarInput]
+    cov: np.ndarray
+    c_cov: np.ndarray | None
+
+    @property
+    def slices(self) -> dict[str, slice]:
+        return dict(zip(self.inputs, split([i.fit.grid for i in self.inputs.values()])))
+
+
+def ears_data(fits: dict[str, ProbitFit], settings: CorrectionSettings,
+              consensus: dict[str, EarConsensus] | None = None,
+              fixed: dict[str, list[PeakingFilter]] | None = None, anchor: Anchor | None = None) -> EarsData:
+    ears = ("L", "R")
+    inputs = {e: ear_input(fits[e], settings, (consensus or {}).get(e), (fixed or {}).get(e), anchor) for e in ears}
+    grids = {e: fits[e].grid for e in ears}
+    maps = {e: _own_map(grids[e], (consensus or {}).get(e)) for e in ears}
+    cross = np.zeros((grids["L"].size, grids["R"].size))
+    if fits["L"].ear_cross is not None and fits["L"].ear_cross.shape == cross.shape:
+        cross += maps["L"] @ fits["L"].ear_cross @ maps["R"].T
+    shared = _shared_reference_cov(grids, settings, consensus, anchor)
+    if shared is not None:
+        cross += shared
+    cov = block_diag(inputs["L"].cov_D, inputs["R"].cov_D)
+    nL = grids["L"].size
+    cov[:nL, nL:], cov[nL:, :nL] = cross, cross.T
+    c_cov = None
+    if all(fits[e].interaural and fits[e].extra_cross is not None for e in ears):
+        c_cov = np.concatenate([maps[e] @ fits[e].extra_cross[:, 0] for e in ears])
+    return EarsData(inputs, cov, c_cov)
+
+
+def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings,
+                 cov: np.ndarray | None = None) -> dict[str, _Base]:
     """One baseline for the ears (DESIGN.md, "Shared baseline"), split into each
     ear's part. Each ear's residual also moves with the other ear's data, through
-    the baseline; that's carried as the other ear's covariance and, session by
-    session, its deviation. Cached on the inputs: a comparison asks for the
-    same pair once per ear."""
+    the baseline; that's carried as the rest of its covariance and, session by
+    session, the other ear's deviation. cov: both ears' data's covariance,
+    stacked in the inputs' order (None: the ears' own, independent). Cached on
+    the inputs: a comparison asks for the same pair once per ear."""
     ears = list(inputs)
     grids = [inputs[e].fit.grid for e in ears]
     data, sds = [inputs[e].D for e in ears], [inputs[e].sd for e in ears]
+    if cov is None:
+        cov = block_diag(*[inputs[e].cov_D for e in ears])
     averaged = settings.baseline == "joint" and settings.baseline_error == "averaged"
-    covs = [inputs[e].cov_D for e in ears]
     h = hashlib.sha1(repr((settings.baseline, settings.max_width_oct, settings.baseline_penalty, averaged)).encode())
-    for a in grids + data + sds + (covs if averaged else []):
+    for a in grids + data + sds + ([cov] if averaged else []):
         h.update(np.ascontiguousarray(a).tobytes())
     key = h.hexdigest()
     if key in _SHARED_CACHE:
@@ -444,7 +515,7 @@ def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> d
         if settings.baseline == "joint":
             j = fit_shared_joint_baseline(grids, data, sds, settings.max_width_oct, settings.baseline_penalty)
             values, sd = j.values, j.sd
-            J = (averaged_jacobian(grids, data, covs, settings.max_width_oct, settings.baseline_penalty)
+            J = (averaged_jacobian(grids, data, cov, settings.max_width_oct, settings.baseline_penalty)
                  if averaged else j.jacobian)
         else:
             b = fit_shared_baseline(grids, data, sds, settings.max_width_oct, settings.baseline_penalty)
@@ -453,39 +524,27 @@ def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> d
         while len(_SHARED_CACHE) > SHARED_CACHE_SIZE:
             _SHARED_CACHE.popitem(last=False)
     sl = dict(zip(ears, split(grids)))
+    stack = (np.eye(J.shape[0]) - J, sl)
+    err = _sd_through(J, cov)
     out = {}
     for e in ears:
-        base = _Base(values[sl[e]], J[sl[e], sl[e]], None if sd is None else sd[sl[e]],
-                     other_cov=np.zeros((grids[ears.index(e)].size,) * 2))
+        base = _Base(values[sl[e]], J[sl[e], sl[e]], None if sd is None else sd[sl[e]], err[sl[e]],
+                     other_cov=np.zeros((grids[ears.index(e)].size,) * 2), stack=stack)
+        M = base.M
         for o in ears:
             if o == e:
                 continue
-            Jo, fo = J[sl[e], sl[o]], inputs[o].fit
-            base.other_cov += Jo @ inputs[o].cov_D @ Jo.T
+            # R_e = M D_e − J_eo D_o: the other ear's error, and its covariance with this ear's.
+            Jo, fo, X = J[sl[e], sl[o]], inputs[o].fit, cov[sl[e], sl[o]]
+            xc = -M @ X @ Jo.T
+            base.other_cov += Jo @ inputs[o].cov_D @ Jo.T + xc + xc.T
             if fo.group_trials is not None:
                 for sid, k in zip(_group_ids(fo), np.flatnonzero(fo.group_trials)):
                     if sid is not None:
-                        base.other_groups[sid] = (-Jo @ fo.u[k], Jo @ fo.group_cov[k] @ Jo.T,
+                        base.other_groups[sid] = (-Jo @ fo.u[k], Jo @ fo.group_cov[k] @ Jo.T + xc + xc.T,
                                                   Jo @ fo.group_u_cov[k] @ Jo.T)
         out[e] = base
-    if set(ears) == {"L", "R"}:
-        # R_L = M_L D_L − J_LR D_R and R_R = −J_RL D_L + M_R D_R, the ears' errors independent.
-        L, R = sl["L"], sl["R"]
-        out["L"].cross_cov = (-out["L"].M @ inputs["L"].cov_D @ J[R, L].T
-                              - J[L, R] @ inputs["R"].cov_D @ out["R"].M.T)
     return out
-
-
-def ear_bases(fits: dict[str, ProbitFit], settings: CorrectionSettings,
-              consensus: dict[str, EarConsensus] | None = None,
-              fixed: dict[str, list[PeakingFilter]] | None = None,
-              anchor: Anchor | None = None) -> dict[str, _Base] | None:
-    """The shared baselines of a profile's ears, or None if they aren't shared
-    (the setting is off, the method has no such baseline, or there's one ear)."""
-    if not settings.shared_baseline or settings.method != "features" or len(fits) < 2:
-        return None
-    return shared_bases({e: ear_input(f, settings, (consensus or {}).get(e), (fixed or {}).get(e), anchor)
-                         for e, f in fits.items()}, settings)
 
 
 def _found(g, R, cov_R, groups, settings: CorrectionSettings) -> list[Feature]:
@@ -555,7 +614,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     still significant, within the bands left over.
     consensus: the reference, in place of a fixed one, for a consensus or speaker
     reference (settings.reference names it).
-    base: this ear's shared baseline (from ear_bases). Without it each ear has its own."""
+    base: this ear's baseline (from correct: shared, or its own). Without it each ear has its own."""
     g = fit.grid
     lo, hi = float(g[0]), float(g[-1])
     if consensus is not None:  # nor beyond what the reference's members cover
@@ -658,7 +717,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     return EarCorrection(ear, g, L_out, L_sd, E_out, base.values, R, R_sd, feats, C, freqs, target, sd, ff,
                          left, checked, session_R,
                          [] if fit.group_trials is None else [int(n) for n in fit.group_trials if n],
-                         comp, fixed, consensus, base.sd, anchor, clipped, None if match else base.err(cov_D), cov_R)
+                         comp, fixed, consensus, base.sd, anchor, clipped, base.err)
 
 
 def consensus_references(splits: dict[str, SplitConsensus], settings: CorrectionSettings, key: str = "",
@@ -758,31 +817,42 @@ def correct(fits: dict[str, ProbitFit], settings: CorrectionSettings = Correctio
             anchor: Anchor | None = None) -> Correction:
     """anchor: the profile's loudness-threshold gap, with the threshold fit on
     (the built-in references are then anchored at threshold)."""
-    bases = ear_bases(fits, settings, consensus, fixed, anchor=anchor) or {}
+    data, bases = None, {}
+    if settings.method == "features" and set(fits) == {"L", "R"}:
+        data = ears_data(fits, settings, consensus, fixed, anchor)
+        if settings.shared_baseline:
+            bases = shared_bases(data.inputs, settings, data.cov)
+        else:
+            bases = {e: _baseline(i.fit.grid, i.D, i.cov_D, settings) for e, i in data.inputs.items()}
     ears = {e: correct_ear(e, fits[e], settings, (fixed or {}).get(e), (consensus or {}).get(e),
                            base=bases.get(e), anchor=anchor)
             for e in fits}
     pre = min(preamp_db(c.filters) for c in ears.values())
-    return Correction(settings, ears, pre, tonality_balance(fits, ears, bases, settings))
+    return Correction(settings, ears, pre, None if data is None else tonality_balance(fits, ears, bases, data))
 
 
 def tonality_balance(fits: dict[str, ProbitFit], ears: dict[str, EarCorrection], bases: dict[str, _Base],
-                     settings: CorrectionSettings) -> tuple[float, float] | None:
+                     data: EarsData) -> tuple[float, float] | None:
     """The channel balance of the tonality alone (DESIGN.md, "Using cross-ear
     trials"): c_p, the contours' balance over the reference range, less what
     the features add to it there, m_L·R_L − m_R·R_R (each ear's residual
     averaged as c_p averages its contour). R is taken from the uncorrected
-    curve, L − E less the baseline. Its SD adds c_p's and the residuals' (with
-    their covariance through a shared baseline), the two taken as independent."""
-    info = fits["L"].interaural if "L" in fits else None
-    if not info or set(ears) != {"L", "R"} or settings.method != "features":
+    curve, L − E less the baseline. Its SD is through the residuals' response
+    to both ears' data, with their covariance and c_p's."""
+    info = fits["L"].interaural
+    if not info:
         return None
     lo, hi = info["ref_hz"]
+    sl = data.slices
     m = {e: interp_matrix(c.grid, log_grid(lo, hi)).mean(axis=0) for e, c in ears.items()}
     feat = {e: c.L - c.E - c.baseline for e, c in ears.items()}
     value = float(info["c_db"]) - float(m["L"] @ feat["L"] - m["R"] @ feat["R"])
-    var = float(info["c_sd"]) ** 2 + sum(float(m[e] @ ears[e].R_cov @ m[e]) for e in ("L", "R"))
-    cross = bases.get("L").cross_cov if bases.get("L") is not None else None
-    if cross is not None:
-        var -= 2 * float(m["L"] @ cross @ m["R"])
+    h = np.zeros(data.cov.shape[0])
+    h[sl["L"]], h[sl["R"]] = m["L"], -m["R"]
+    stack = bases["L"].stack
+    M = stack[0] if stack is not None else block_diag(bases["L"].M, bases["R"].M)
+    v = M.T @ h  # m_L·R_L − m_R·R_R = v·D, to first order
+    var = float(info["c_sd"]) ** 2 + float(v @ data.cov @ v)
+    if data.c_cov is not None:
+        var -= 2 * float(v @ data.c_cov)
     return value, float(np.sqrt(max(var, 0.0)))

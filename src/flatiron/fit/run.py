@@ -25,6 +25,8 @@ from flatiron.session.store import Profile, Session, now_iso
 # 2: time-order bias; 3: per-trial stimulus spectrum; 4: seatings as random effects; 5: treble noise;
 # 6: three-knot seating spread; 7: the listener's noise, shared by every profile
 CACHE_VERSION = "7"
+# The two-ear fits only. 2: they keep the covariance between the ears.
+JOINT_VERSION = "2"
 
 
 def trials_key(trials: Trials, grid: np.ndarray, priors: Priors = Priors()) -> str:
@@ -57,7 +59,9 @@ def _load_fit(path: Path) -> ProbitFit:
                      tau=z["tau"], u=z["u"], v=z["v"], group_trials=z["group_trials"],
                      group_cov=z["group_cov"], group_u_cov=z["group_u_cov"],
                      focus_cov=z["focus_cov"], focus_cross=z["focus_cross"],
-                     pitch=tuple(float(x) for x in z["pitch"]) if "pitch" in z else PITCH_ZERO)
+                     pitch=tuple(float(x) for x in z["pitch"]) if "pitch" in z else PITCH_ZERO,
+                     ear_cross=z["ear_cross"] if "ear_cross" in z else None,
+                     extra_cross=z["extra_cross"] if "extra_cross" in z else None)
 
 
 def _save_fit(path: Path, fit: ProbitFit) -> None:
@@ -68,7 +72,8 @@ def _save_fit(path: Path, fit: ProbitFit) -> None:
              bias=fit.bias_db, bias_sd=fit.bias_sd, treble_noise=fit.treble_noise, tau_lo=fit.tau_lo, tau_mid=fit.tau_mid, tau_hi=fit.tau_hi,
              tau_fitted=fit.tau_fitted, tau=fit.tau, u=fit.u, v=fit.v, group_trials=fit.group_trials,
              group_cov=fit.group_cov, group_u_cov=fit.group_u_cov,
-             focus_cov=fit.focus_cov, focus_cross=fit.focus_cross, pitch=np.asarray(fit.pitch, float))
+             focus_cov=fit.focus_cov, focus_cross=fit.focus_cross, pitch=np.asarray(fit.pitch, float),
+             **{k: v for k, v in (("ear_cross", fit.ear_cross), ("extra_cross", fit.extra_cross)) if v is not None})
     tmp.replace(path)
 
 
@@ -220,7 +225,7 @@ def balance_prior(profile: Profile) -> BalancePrior | None:
 
 
 def balanced_key(ear_keys: dict[str, str], balance: BalancePrior | None, extra_key: str = "") -> str:
-    h = hashlib.sha256(f"{CACHE_VERSION}|balance|{balance!r}".encode())
+    h = hashlib.sha256(f"{CACHE_VERSION}|{JOINT_VERSION}|balance|{balance!r}".encode())
     for e in sorted(ear_keys):
         h.update(f"|{e}={ear_keys[e]}".encode())
     if extra_key:

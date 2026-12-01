@@ -79,10 +79,13 @@ class Anchor:
 
     def cov_on(self, freqs) -> np.ndarray:
         """Cov of g on the grid (δ's own error is left out, as small next to it)."""
+        return self.cross_on(freqs, freqs)
+
+    def cross_on(self, a, b) -> np.ndarray:
+        """Cov of g between two grids."""
         from flatiron.fit.gap import hats
 
-        B = hats(freqs, self.knots_hz)
-        return B @ np.asarray(self.cov) @ B.T
+        return hats(a, self.knots_hz) @ np.asarray(self.cov) @ hats(b, self.knots_hz).T
 
 
 def threshold_sensitivity(name: str, freqs) -> np.ndarray:

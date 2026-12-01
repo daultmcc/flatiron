@@ -92,7 +92,7 @@ def test_the_averaged_jacobian_gives_the_residuals_error_where_the_local_one_doe
     ratio = lambda J: np.sqrt(np.diag((np.eye(g.size) - J) @ C @ (np.eye(g.size) - J).T)) / obs
     treble = x > np.log2(5)
     assert np.median(ratio(fit_joint_baseline(g, D, sd, 1.0).jacobian)[treble]) < 0.75
-    assert 0.85 < np.median(ratio(averaged_jacobian([g], [D], [C], 1.0))[treble]) < 1.2
+    assert 0.85 < np.median(ratio(averaged_jacobian([g], [D], C, 1.0))[treble]) < 1.2
 
 
 def test_the_pipeline_uses_it():
