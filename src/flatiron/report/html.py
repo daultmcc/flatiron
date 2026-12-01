@@ -318,6 +318,11 @@ def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
     if note:
         out.append(note)
     out += method_notes(pf)
+    capped = [] if speaker else [k.lower() for k in ("Boost", "Cut")
+                                 if any(k == kind for c in pf.correction.ears.values() for kind, _ in clip_notes(c))]
+    if capped:
+        out.append(f"Some corrections are limited by the {' and '.join(capped)} "
+                   f"cap{'s' if len(capped) > 1 else ''}; see the correction for each ear.")
     if st.method == "features" and st.baseline == "robust":
         out.append("Baseline: robust.")
     if st.method == "features" and not st.shared_baseline:

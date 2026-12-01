@@ -75,7 +75,7 @@ class CorrectionSettings:
     narrow_max_oct: float = 1 / 2  # 1/3 dropped a 0.4-octave, 7 dB resonance as broad
     broad_strength: float = 1.0  # 0..1, scales broad features only
     max_cut_db: float = 12.0
-    max_boost_narrow_db: float = 4.0
+    max_boost_narrow_db: float = 6.0
     max_boost_broad_db: float = 6.0
     f_lo: float = DEFAULT_CORRECTED[0]  # follows the measured range (see default_settings in fit.run)
     f_hi: float = DEFAULT_CORRECTED[1]  # trials near the top of the range are hard to judge; don't go below 12 kHz

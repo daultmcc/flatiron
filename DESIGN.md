@@ -514,7 +514,7 @@ The steps run per ear. Code comments cite them by number.
     The report gives two numbers per feature, even with one session:
     - The SD of its average level, which decides whether it's real.
     - The spread between seatings, which says how far off the correction will be on a typical seating. It's the RMS of each session's difference from the average level, with that difference's posterior variance included, since the posterior means alone are shrunk together.
-6. **Target.** $C = -R$ over kept features, with cuts limited to 12 dB. Boosts are capped at +4 dB for narrow features (often fit-dependent cancellations) and +6 dB for broad ones. With `--broad-strength` above 0, the broad part is scaled by that share (up to 100%). At 0, the default, broad features aren't in the target at all. Where a cap takes more than `--fit-tolerance` off the target within the correction range, `report` notes the stretch, with the correction wanted and applied at its most-clipped point.
+6. **Target.** $C = -R$ over kept features, with cuts limited to 12 dB. Boosts are capped at +6 dB, for narrow features (often fit-dependent cancellations) and broad ones alike; the two caps can be set apart. With `--broad-strength` above 0, the broad part is scaled by that share (up to 100%). At 0, the default, broad features aren't in the target at all. Where a cap takes more than `--fit-tolerance` off the target within the correction range, `report` notes the stretch, with the correction wanted and applied at its most-clipped point, and warns at the top of the page that some corrections are limited.
 7. **Taper.** $C$ fades to 0 with a raised cosine over up to 1/3 octave beyond $[f_\text{lo}, f_\text{hi}]$, limited by the measured margin.
 8. **Filters.** On a 1/96-octave grid, in plain dB: greedily place a peaking filter on the largest error (Q from its half-height width), then refit all filters jointly with bounded least squares over $(\log F_c, \text{gain}, \log Q)$.
     - Bounds: $F_c$ within $[f_\text{lo}, f_\text{hi}]$, Q 0.7 to 16, gain at most 12 dB in magnitude.
@@ -603,7 +603,7 @@ The listener has settings of their own, with names no profile setting shares: `-
 | **Filters** | | |
 | Band budget | 24 per channel (at most 128) | `-b`/`--bands` |
 | Filter fit tolerance | 0.5 dB | `--fit-tolerance` |
-| Boost caps; cut cap | +4 narrow, +6 broad; −12 dB | `--max-boost-narrow`, `--max-boost-broad`; `--max-cut` |
+| Boost caps; cut cap | +6 narrow, +6 broad; −12 dB | `--max-boost-narrow`, `--max-boost-broad`; `--max-cut` |
 | **Consensus and speaker reference tuning** | | |
 | A consensus's prior on the listener's narrow structure; coupling | ×1; 1 dB | `--consensus-prior`; `--coupling` |
 | A speaker's colouration (a consensus's speakers, or a speaker reference) | `auto` | `--speaker-colouration` |
