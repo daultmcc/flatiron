@@ -12,7 +12,7 @@ import numpy as np
 
 from flatiron.audio.biquad import PeakingFilter
 from flatiron.fit.baseline import fit_baseline, fit_shared_baseline, split
-from flatiron.fit.decompose import fit_joint_baseline, fit_shared_joint_baseline
+from flatiron.fit.decompose import averaged_jacobian, fit_joint_baseline, fit_shared_joint_baseline
 from flatiron.fit.consensus import EarConsensus, SplitConsensus, builtin_broad, ear_reference, shares
 from flatiron.fit.features import BROAD, NARROW, Feature, GroupCurve, find_features, seating_step
 from flatiron.fit.filters import FilterBounds, FilterFit, fit_filters, preamp_db, response
@@ -26,6 +26,7 @@ FINE_STEP_OCT = 1 / 96
 MAX_BANDS = 128  # per channel; each exporter refuses more than it can hold
 METHODS = ("features", "smooth", "match")
 BASELINES = ("robust", "joint")
+BASELINE_ERRORS = ("averaged", "local")
 # Where a consensus or speaker reference's broad shape comes from: its own
 # members' (measured), or a built-in reference's broad part.
 REFERENCE_BROADS = ("measured", "diffuse", "free")
@@ -67,6 +68,11 @@ class CorrectionSettings:
     # its own, which also takes up broad differences between the ears. Only
     # the features method has such a baseline.
     shared_baseline: bool = True
+    # How the joint baseline's error reaches the residual: through its Jacobian
+    # averaged over the data's own error (DESIGN.md, "The joint baseline"), or
+    # through the local one at the data (quicker; it overstates or understates
+    # where points sit near the edge between tonality and feature).
+    baseline_error: str = "averaged"
     k: float = 2.0
     k_broad: float = 2.5
     # Soft rejection: features within this many SDs of k or k_broad are partly
@@ -165,6 +171,8 @@ class CorrectionSettings:
             raise ValueError("f_lo must be below f_hi")
         if self.baseline not in BASELINES:
             raise ValueError(f"baseline must be one of {', '.join(BASELINES)}")
+        if self.baseline_error not in BASELINE_ERRORS:
+            raise ValueError(f"the baseline's error must be one of {', '.join(BASELINE_ERRORS)}")
         if self.method not in METHODS:
             raise ValueError(f"method must be one of {', '.join(METHODS)}")
         if not 1 / 8 - 1e-9 <= self.smooth_oct <= 1 + 1e-9:
@@ -221,6 +229,9 @@ class EarCorrection:
     anchor: Anchor | None = None
     # Where the boost or cut caps clipped the correction (see clipped_spans).
     clipped: list[tuple[float, float, float, float]] = field(default_factory=list)
+    # The baseline's SD from the data's error, through J (both ears' data, for a
+    # shared one): how far it would move with other data. None without a baseline.
+    baseline_err: np.ndarray | None = None
 
     @property
     def filters(self) -> list[PeakingFilter]:
@@ -338,15 +349,23 @@ class _Base:
     def M(self) -> np.ndarray:
         return np.eye(self.J.shape[0]) - self.J
 
+    def err(self, cov_D: np.ndarray) -> np.ndarray:
+        """The baseline's SD from the data's error (cov_D: this ear's), the other ear's included."""
+        v = np.einsum("ij,jk,ik->i", self.J, cov_D, self.J)
+        if self.other_cov is not None:
+            v = v + np.diag(self.other_cov)
+        return np.sqrt(np.clip(v, 0.0, None))
+
     def cov(self, cov_D: np.ndarray) -> np.ndarray:
         """The residual's covariance."""
         own = self.M @ cov_D @ self.M.T
         return own if self.other_cov is None else own + self.other_cov
 
 
-def _baseline(g, D, sd_D, settings: CorrectionSettings) -> _Base:
+def _baseline(g, D, cov_D, settings: CorrectionSettings) -> _Base:
     """D's baseline. The robust one and the smooth method's are linear smoothers
     S (J = S), fixed at their final weights; the joint one is nonlinear in D."""
+    sd_D = np.sqrt(np.clip(np.diag(cov_D), 1e-12, None))
     if settings.method == "match":
         return _Base(np.zeros(g.size), np.zeros((g.size, g.size)))
     if settings.method == "smooth":
@@ -354,7 +373,9 @@ def _baseline(g, D, sd_D, settings: CorrectionSettings) -> _Base:
         return _Base(S @ D, S)
     if settings.baseline == "joint":
         j = fit_joint_baseline(g, D, sd_D, settings.max_width_oct, settings.baseline_penalty)
-        return _Base(j.values, j.jacobian, j.sd)
+        J = (averaged_jacobian([g], [D], [cov_D], settings.max_width_oct, settings.baseline_penalty)
+             if settings.baseline_error == "averaged" else j.jacobian)
+        return _Base(j.values, J, j.sd)
     S = fit_baseline(g, D, sd_D, settings.max_width_oct, settings.baseline_penalty).smoother
     return _Base(S @ D, S)
 
@@ -407,8 +428,10 @@ def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> d
     ears = list(inputs)
     grids = [inputs[e].fit.grid for e in ears]
     data, sds = [inputs[e].D for e in ears], [inputs[e].sd for e in ears]
-    h = hashlib.sha1(repr((settings.baseline, settings.max_width_oct, settings.baseline_penalty)).encode())
-    for a in grids + data + sds:
+    averaged = settings.baseline == "joint" and settings.baseline_error == "averaged"
+    covs = [inputs[e].cov_D for e in ears]
+    h = hashlib.sha1(repr((settings.baseline, settings.max_width_oct, settings.baseline_penalty, averaged)).encode())
+    for a in grids + data + sds + (covs if averaged else []):
         h.update(np.ascontiguousarray(a).tobytes())
     key = h.hexdigest()
     if key in _SHARED_CACHE:
@@ -417,7 +440,9 @@ def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> d
     else:
         if settings.baseline == "joint":
             j = fit_shared_joint_baseline(grids, data, sds, settings.max_width_oct, settings.baseline_penalty)
-            values, J, sd = j.values, j.jacobian, j.sd
+            values, sd = j.values, j.sd
+            J = (averaged_jacobian(grids, data, covs, settings.max_width_oct, settings.baseline_penalty)
+                 if averaged else j.jacobian)
         else:
             b = fit_shared_baseline(grids, data, sds, settings.max_width_oct, settings.baseline_penalty)
             values, J, sd = b.values, b.smoother, None
@@ -547,7 +572,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
         E = E + weighted_median(D[inside], (np.gradient(np.log2(g)) / sd_D**2)[inside])
         D = fit.L + H_fixed - E
     if base is None or settings.method != "features":
-        base = _baseline(g, D, sd_D, settings)
+        base = _baseline(g, D, cov_D, settings)
     R = D - base.values
     cov_R = base.cov(cov_D)
     R_sd = np.sqrt(np.clip(np.diag(cov_R), 1e-12, None))
@@ -625,7 +650,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     return EarCorrection(ear, g, L_out, L_sd, E_out, base.values, R, R_sd, feats, C, freqs, target, sd, ff,
                          left, checked, session_R,
                          [] if fit.group_trials is None else [int(n) for n in fit.group_trials if n],
-                         comp, fixed, consensus, base.sd, anchor, clipped)
+                         comp, fixed, consensus, base.sd, anchor, clipped, None if match else base.err(cov_D))
 
 
 def consensus_references(splits: dict[str, SplitConsensus], settings: CorrectionSettings, key: str = "",

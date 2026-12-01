@@ -3,7 +3,7 @@
 import numpy as np
 
 from flatiron.audio.biquad import peaking_db_fast
-from flatiron.fit.decompose import fit_joint_baseline
+from flatiron.fit.decompose import averaged_jacobian, fit_joint_baseline
 from flatiron.fit.pipeline import CorrectionSettings, correct_ear
 from flatiron.model.grid import log_grid
 from flatiron.model.probit import ProbitFit
@@ -72,11 +72,35 @@ def test_the_jacobian_matches_finite_differences_and_the_residual_covariance():
     assert 0.75 < np.median(obs / pred) < 1.25
 
 
+def test_the_averaged_jacobian_gives_the_residuals_error_where_the_local_one_doesnt():
+    """A 5 dB shelf in the treble, with correlated error: whether it's tonality
+    or feature turns on the data, and the local J understates how far the
+    residual moves with data of that error. Averaged over the error, it's right."""
+    g = log_grid(step_oct=1 / 12)
+    x = np.log2(g / 1000)
+    d = np.subtract.outer(x, x)
+    C = 0.8**2 * (0.5 * np.eye(g.size) + 0.5 * np.exp(-0.5 * (d / 0.5) ** 2))
+    sd = np.sqrt(np.diag(C))
+    D = 1.0 - 0.3 * x - 5.0 / (1 + np.exp(-(x - np.log2(8.5)) / 0.08)) \
+        + peaking_db_fast(np.array([3000.0]), np.array([4.0]), np.array([4.0]), g)[0]
+    rng, A = np.random.default_rng(0), np.linalg.cholesky(C)
+    Rs = []
+    for _ in range(150):
+        Dn = D + A @ rng.standard_normal(g.size)
+        Rs.append(Dn - fit_joint_baseline(g, Dn, sd, 1.0, draws=1000).values)
+    obs = np.std(Rs, axis=0)
+    ratio = lambda J: np.sqrt(np.diag((np.eye(g.size) - J) @ C @ (np.eye(g.size) - J).T)) / obs
+    treble = x > np.log2(5)
+    assert np.median(ratio(fit_joint_baseline(g, D, sd, 1.0).jacobian)[treble]) < 0.75
+    assert 0.85 < np.median(ratio(averaged_jacobian([g], [D], [C], 1.0))[treble]) < 1.2
+
+
 def test_the_pipeline_uses_it():
     L = 1.0 - X + peaks((4000, 5.0, 4.0), (8400, -4.0, 8.0))
     fit = ProbitFit(G, L - L.mean(), np.eye(G.size) * 0.3**2, 1.0, 0.5, 0.02, 600, 0.0, True)
     r, j = (correct_ear("L", fit, CorrectionSettings(reference="none", baseline=b)) for b in ("robust", "joint"))
     assert j.baseline_sd is not None and r.baseline_sd is None
+    assert j.baseline_err is not None and r.baseline_err is not None
     assert np.max(np.abs(j.baseline - r.baseline)) < 0.5
     fcs = lambda c: sorted(round(f.fc, -2) for f in c.features if f.accepted)
     assert fcs(j) == fcs(r)

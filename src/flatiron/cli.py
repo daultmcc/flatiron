@@ -895,6 +895,11 @@ FIT_OPTIONS = [
           help="joint (default): the posterior mean of the tonality under a model of tonality plus features, which "
                "moves smoothly with the data instead of tipping between two readings; robust: the robustly weighted "
                "spline (with --method features)")),
+    (("--baseline-error",), "baseline_error",
+     dict(choices=("averaged", "local"),
+          help="how the joint baseline's error reaches the residual's error bars: averaged (default), through its "
+               "response averaged over the data's own error (about a second per profile); local, through its response "
+               "at the data alone, which is quicker but can be well off where the baseline is sensitive")),
     (("--shared-baseline",), "shared_baseline",
      dict(action=argparse.BooleanOptionalAction,
           help="one baseline for both ears, each with its own level (default): their broad shape is taken to be the "
@@ -945,7 +950,7 @@ FIT_OPTIONS = [
 CONFIG_GROUPS = (
     ("reference", ("reference", "threshold_fit", "reference_broad", "phon")),
     ("features and correction", ("max_width_oct", "k", "broad_strength", "k_broad", "method", "smooth_oct",
-                                 "soft_width", "consistency", "baseline", "shared_baseline")),
+                                 "soft_width", "consistency", "baseline", "baseline_error", "shared_baseline")),
     ("frequency ranges", ("default_max_measured", "default_min_measured", "max_measured", "min_measured",
                           "f_hi", "f_lo")),
     ("managing settings", ("reset", "checkpoint", "sessions")),

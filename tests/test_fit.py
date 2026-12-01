@@ -538,8 +538,9 @@ def test_session_panel_shades_the_middle_90_percent_above_five_sessions(monkeypa
         c.session_trials = [100] * n
         fills.clear()
         assert plots.ear_figure(c, c.session_R)[:4] == b"\x89PNG"
-        # Panels 1 and 2 each shade ±1 SD; the session panel adds one band above five sessions.
-        assert len(fills) == (2 if n == 5 else 3)
+        # The contour, the baseline and the residual each shade ±1 SD; the session
+        # panel adds one band above five sessions.
+        assert len(fills) == (3 if n == 5 else 4)
 
 
 def test_none_is_not_a_profile_name(tmp_path, monkeypatch, capsys):
@@ -603,7 +604,7 @@ def test_soft_rejection_removes_the_jump_at_the_threshold():
     once. Soft, the target and the filters both follow it, the filters to within
     about the fit's tolerance."""
     heights = np.arange(0.8, 3.4, 0.05)
-    base = dict(reference="none", consistency=False)
+    base = dict(reference="none", consistency=False, baseline_error="local")  # quicker; it isn't what's tested
     target, resp = _max_step(CorrectionSettings(soft_width=0.0, **base), heights)
     assert target > 1.0 and resp > 1.0
     target, resp = _max_step(CorrectionSettings(soft_width=0.5, **base), heights)

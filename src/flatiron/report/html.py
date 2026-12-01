@@ -325,6 +325,8 @@ def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
                    f"cap{'s' if len(capped) > 1 else ''}; see the correction for each ear.")
     if st.method == "features" and st.baseline == "robust":
         out.append("Baseline: robust.")
+    elif st.method == "features" and st.baseline_error == "local":
+        out.append("Baseline error: local.")
     if st.method == "features" and not st.shared_baseline:
         out.append("Baseline: one per ear.")
     if st.method == "smooth":

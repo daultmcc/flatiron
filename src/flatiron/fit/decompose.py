@@ -71,6 +71,12 @@ INFLATE = 1.5  # each proposal: the posterior covariance it's matched to, this m
 DOF = 4  # the proposals are multivariate t
 SEED = 20261108  # fixed, not derived from the data: the same draws every time
 HUBER_ITERS = 100
+# The averaged Jacobian (DESIGN.md, "The joint baseline"): refits to the data
+# perturbed by its own error, in antithetic pairs, each with fewer importance
+# draws (their Monte Carlo error averages out over the refits).
+NOISE_REFITS = 32
+NOISE_DRAWS = 500
+NOISE_SEED = 20261201
 
 
 @dataclass
@@ -228,3 +234,34 @@ def fit_shared_joint_baseline(grids: list[np.ndarray], data: list[np.ndarray], s
     score = -w * R * (p_in / s1 + (1 - p_in) / s2)  # ∂ log p(D | c)/∂D for each draw
     J = dS.T @ (wt[:, None] * (score - wt @ score))
     return JointBaseline(values, J, np.sqrt(wt @ dS**2), float(1 / np.sum(wt**2)), 1 - wt @ p_in)
+
+
+def _cov_root(C: np.ndarray) -> np.ndarray:
+    """A square root A of a covariance (A Aᵀ = C), negative eigenvalues clipped:
+    a consensus reference's difference covariance needn't be exactly positive."""
+    ev, V = np.linalg.eigh(0.5 * (C + C.T))
+    return V * np.sqrt(np.clip(ev, 0.0, None))
+
+
+def averaged_jacobian(grids: list[np.ndarray], data: list[np.ndarray], covs: list[np.ndarray],
+                      max_width_oct: float, penalty: float = 0.1, refits: int = NOISE_REFITS,
+                      draws: int = NOISE_DRAWS) -> np.ndarray:
+    """The joint baseline's Jacobian averaged over the data's own error:
+    E[J(D + e)], e ~ N(0, Σ) with each ear's Σ (the ears independent), from
+    refits to fixed antithetic perturbations. The local J describes the
+    baseline's response to an infinitesimal change; where a point sits near the
+    edge between tonality and feature it's steeper (or flatter) than the
+    response to a change the size of the data's error, which the residual's
+    covariance is about. The error bars stay the data's own in every refit."""
+    sd = [np.sqrt(np.clip(np.diag(C), 1e-12, None)) for C in covs]
+    roots = [_cov_root(C) for C in covs]
+    n = sum(g.size for g in grids)
+    z = np.random.default_rng(NOISE_SEED).standard_normal((refits // 2, n))
+    ends = np.cumsum([0] + [g.size for g in grids])
+    J = np.zeros((n, n))
+    for sign in (1.0, -1.0):
+        for zk in z:
+            e = [A @ zk[a:b] for A, a, b in zip(roots, ends[:-1], ends[1:])]
+            J += fit_shared_joint_baseline(grids, [d + sign * x for d, x in zip(data, e)], sd, max_width_oct,
+                                           penalty, draws=draws).jacobian
+    return J / (2 * (refits // 2))

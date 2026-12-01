@@ -161,8 +161,9 @@ def write_comparison(path: Path, comparisons: dict[str, EarComparison], members:
 
 def write_csv(path, pf) -> None:
     """L, the reference, the baseline and the residual with their SDs, per ear."""
-    lines = ["ear,freq_hz,level_db,level_sd,reference_db,baseline_db,residual_db,residual_sd"]
+    lines = ["ear,freq_hz,level_db,level_sd,reference_db,baseline_db,baseline_sd,residual_db,residual_sd"]
     for e, c in pf.correction.ears.items():
-        for row in zip(c.grid, c.L, c.L_sd, c.E, c.baseline, c.R, c.R_sd):
+        b_sd = c.baseline_err if c.baseline_err is not None else np.zeros_like(c.baseline)
+        for row in zip(c.grid, c.L, c.L_sd, c.E, c.baseline, b_sd, c.R, c.R_sd):
             lines.append(e + "," + ",".join(f"{v:.4f}" for v in row))
     Path(path).write_text("\n".join(lines) + "\n")
