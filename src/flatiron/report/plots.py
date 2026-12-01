@@ -91,7 +91,7 @@ def ear_figure(c: EarCorrection, session_R: list[np.ndarray] | None = None, them
     D = c.L - c.E
     xr = g[-1]
     m = interp_matrix(g, c.freqs)
-    R_f, sd_f = m @ c.R, c.sd
+    R_f, sd_f = m @ c.R, m @ c.R_sd  # R's own SD: c.sd is the filter fit's, smaller inside a broad region
     H = response(c.added, c.freqs)  # with a checkpoint, R already includes its filters
 
     ax = axes[0]
