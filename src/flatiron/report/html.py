@@ -375,14 +375,16 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
     ears = list(corr.ears.items())
     ear_head = lambda e: f"<h3>{EAR_NAMES[e]} ear</h3>"
 
-    top = f"{listener_prefix(profile)}{now:%Y-%m-%d %H:%M}" + ("" if speaker else f" · preamp {corr.preamp_db:+.1f} dB")
+    top = f"{listener_prefix(profile)}{now:%Y-%m-%d %H:%M}"
     out = [f"<h1>Flatiron fit · {html.escape(label)}</h1>",
            '<p class="meta">' + "<br>".join(html.escape(x) for x in [top] + count_lines(profile, pf, speaker)) + "</p>"]
     out += [f'<p class="note">{html.escape(n)}</p>' for n in top_notes(pf, speaker, balance=False)]
 
     out.append("<h2>Loudness contour</h2>")
     # The balance's tonality part comes from this section's fit (the baseline), so it goes here.
-    meta = [x for x in (None if speaker else interaural_note(pf), tilt_text(pf)) if x]
+    bal = None if speaker or corr.balance is None else \
+        f"Baseline channel balance (left − right): {corr.balance[0]:+.1f} ± {corr.balance[1]:.1f} dB"
+    meta = [x for x in (bal, tilt_text(pf)) if x]
     if meta:
         out.append('<p class="meta">' + "<br>".join(html.escape(x) for x in meta) + "</p>")
     out.append(_columns([
@@ -422,6 +424,7 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
 
     if not speaker:
         out.append("<h2>Correction</h2>")
+        out.append(f'<p class="meta">Preamp: {corr.preamp_db:+.1f} dB</p>')
         cols = []
         for e, c in ears:
             col = [ear_head(e), _picture(correction_figure(c, "light", st.f_lo, st.f_hi),
