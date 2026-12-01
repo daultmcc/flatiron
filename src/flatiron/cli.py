@@ -539,6 +539,153 @@ def _rename_references(root, old: str, new: str) -> list[str]:
     return changed
 
 
+SESSION_FOLDERS = ("sessions", "thresholds", "centring")
+
+
+def _merge_profiles(listener, target, names, yes) -> int:
+    """`profiles merge TARGET SOURCE...`: every session of the sources moves
+    into the target, marked with where it came from, and the sources go."""
+    import json
+    import shutil
+
+    from flatiron.fit.run import default_settings, profile_settings
+    from flatiron.session.store import Profile, write_json
+
+    root = listener.root
+    sources = []
+    for name in names:
+        found = _named(name)
+        if found is None:
+            return 1
+        x, p, _ = found
+        if p is None:
+            print(f"No profile {name!r}. See: flatiron profiles")
+            return 1
+        if x.root != root:
+            print(f"{name!r} belongs to another listener: merge only profiles of the same listener "
+                  "(flatiron profiles move first).")
+            return 1
+        if p.slug == target.slug or p.slug in (q.slug for q in sources):
+            print(f"{name!r} is named twice.")
+            return 1
+        sources.append(p)
+    label = lambda p: p.read()["label"]
+    t_label = label(target)
+
+    def kind(p):
+        return p.kind + (f", channel {p.read().get('channel')}" if p.kind == "speaker" else "")
+
+    odd = [p for p in sources if kind(p) != kind(target)]
+    if odd:
+        print("Not merged: they're of different kinds (" + "; ".join(f"{label(p)}: {kind(p)}" for p in [target] + odd)
+              + "), so their sessions mean different things. If a kind is wrong, change it first "
+                "(flatiron profiles set NAME --kind ...).")
+        return 1
+
+    # Other profiles that use a source would be left dangling; the target may
+    # pool one (that's the usual way to get here), but nothing else.
+    gone = {p.slug for p in sources}
+    users = []
+    for p in Profile.all(root):
+        if p.slug in gone:
+            continue
+        listed = set(profile_settings(p).listed) & gone
+        pooled = set(p.read().get("pool") or ()) & gone
+        if listed or (pooled and p.slug != target.slug):
+            users.append(label(p))
+    if users:
+        print(f"Not merged: {', '.join(users)} use{'s' if len(users) == 1 else ''} "
+              f"{'it' if len(sources) == 1 else 'them'} (a reference or pooled sessions). Change their settings first.")
+        return 1
+
+    # Settings of a source's that the target doesn't share are lost.
+    t_st = profile_settings(target)
+    t_measured = target.measured_override
+    dropped = []
+    for p in sources:
+        st, default, own = profile_settings(p), default_settings(p), []
+        for flags, f, *_ in FIT_OPTIONS:
+            if _value(st, f) != _value(default, f) and _value(st, f) != _value(t_st, f):
+                own.append(f"--{_option_name(flags)} {_show(st, f)} ({t_label}: {_show(t_st, f)})")
+        for opt, _, end in MEASURED_OPTIONS:
+            v = p.measured_override.get(end)
+            if v is not None and v != t_measured.get(end):
+                had = t_measured.get(end)
+                own.append(f"--{opt} {v:g} Hz ({t_label}: {'the default' if had is None else f'{had:g} Hz'})")
+        if p.read().get("checkpoint"):
+            own.append("its checkpoint")
+        if p.read().get("sessions_used"):
+            own.append(f"its session selection ({_describe_selection(p)})")
+        if own:
+            dropped.append(f"{label(p)}'s own settings are dropped: " + "; ".join(own))
+
+    # Session ids are timestamps, so two profiles' can coincide: a newcomer
+    # takes a suffix, as a new session would.
+    taken = {d: {f.stem for f in (target.dir / d).glob("*.json")} for d in SESSION_FOLDERS}
+    moves, renamed = [], {}  # (source, folder, path, new id); source slug -> {old id: new id}
+    for p in sources:
+        for d in SESSION_FOLDERS:
+            for f in sorted((p.dir / d).glob("*.json")):
+                sid, k = f.stem, 1
+                while sid in taken[d]:
+                    k += 1
+                    sid = f"{f.stem}-{k}"
+                taken[d].add(sid)
+                if sid != f.stem:
+                    renamed.setdefault(p.slug, {})[f.stem] = sid
+                moves.append((p, d, f, sid))
+
+    counts = lambda p: ", ".join(f"{n} {what}" for n, what in (
+        (len(p.sessions()), "sessions"), (len(p.threshold_sessions()), "threshold sessions"),
+        (len(p.centring_sessions()), "centring sessions")) if n) or "no sessions"
+    for line in dropped:
+        print(line + ".")
+    what = "; ".join(f"{label(p)} ({counts(p)})" for p in sources)
+    if not _confirm(f"Merge {what} into {t_label}, and delete {'it' if len(sources) == 1 else 'them'}? "
+                    "This can't be undone.", yes):
+        print("Not merged.")
+        return 0
+
+    for p, d, f, sid in moves:
+        s = json.loads(f.read_text())
+        s.update(profile=target.slug, id=sid)
+        s["merged_from"] = s.get("merged_from") or label(p)  # merged before: where it started
+        write_json(target.dir / d / f"{sid}.json", s)
+    info = target.read()
+    marks = list(info.get("marks") or [])
+    pool = list(info.get("pool") or [])
+    for p in sources:
+        ids = renamed.get(p.slug, {})
+        marks += [m | ({"session": ids[m["session"]]} if m.get("session") in ids else {})
+                  for m in p.read().get("marks") or []]
+        pool += p.read().get("pool") or []
+    pool = [x for x in dict.fromkeys(pool) if x != target.slug and x not in gone]
+    update = {"marks": marks, "pool": pool or None}
+    chosen = info.get("sessions_used")
+    if chosen:
+        # A source named in the selection stands for its sessions, now the target's.
+        out = []
+        for x in chosen:
+            src = next((p for p in sources if p.slug == x), None)
+            if src is not None:
+                out += [sid for q, d, _, sid in moves if q is src and d == "sessions"]
+            else:
+                out.append(next((ids[x] for ids in renamed.values() if x in ids), x))
+        update["sessions_used"] = list(dict.fromkeys(out))
+    target.update(**update)
+    merged = ", ".join(label(p) for p in sources)
+    for p in sources:
+        shutil.rmtree(p.dir)
+    n = sum(len(v) for v in renamed.values())
+    print(f"Merged {merged} into {t_label}."
+          + (f" {n} session id{'s' if n > 1 else ''} {t_label} already had got a suffix." if n else "")
+          + " The listener's noise is refitted the next time it's needed.")
+    if chosen and not any(p.slug in chosen for p in sources):
+        print(f"{t_label}'s fit uses a selection of sessions, which the merged ones aren't in "
+              f"(flatiron config {target.slug} --sessions ...).")
+    return 0
+
+
 def _trial_count(profiles) -> int:
     return sum(len(s.trials) for p in profiles for s in p.sessions())
 
@@ -549,7 +696,7 @@ def cmd_profiles(args):
     from flatiron.session.store import RESERVED, Listener, Profile, current_listener, slugify
 
     action = getattr(args, "action", None)
-    if action in ("new", "set", "move", "rename", "delete"):
+    if action in ("new", "set", "move", "rename", "delete", "merge"):
         found = _named(args.name)
         if found is None:
             return 1
@@ -578,9 +725,11 @@ def cmd_profiles(args):
         if args.kind == "speaker":
             print(f"Measure it with: flatiron measure {args.name!r} (blocks of one ear and one position each)")
         return 0
-    if action in ("set", "move", "rename", "delete") and prof is None:
+    if action in ("set", "move", "rename", "delete", "merge") and prof is None:
         print(f"No profile {args.name!r}. See: flatiron profiles")
         return 1
+    if action == "merge":
+        return _merge_profiles(listener, prof, args.sources, args.yes)
     if action == "set":
         if args.kind and args.kind != prof.kind and "speaker" in (args.kind, prof.kind) and prof.sessions():
             print("A profile with sessions can't become a speaker profile or stop being one: their sessions "
@@ -809,7 +958,7 @@ def cmd_sessions(args):
               f"fast {fast:3d}  chose first {first:>4}{f'  cross {cross}' if cross else ''}  EQ: {s.eq_context.get('note')}"
               f"{'  [verify ' + s.preview.get('fit_hash', '') + ']' if s.preview else ''}"
               f"{'  [' + s.speaker['open_ear'] + ' ear open, ' + s.speaker['position']['label'] + ']' if s.speaker else ''}"
-              f"{'' if s.ended else '  (not closed)'}")
+              f"{'' if s.ended else '  (not closed)'}{_origin(s)}")
     if sessions:
         trials, _ = prof.history(sessions)
         print(f"total: L {len(trials['L'])}, R {len(trials['R'])}")
@@ -828,7 +977,7 @@ def cmd_sessions(args):
         fa = f"wrong {np.mean([not t.positive for t in wrong]):.0%}" if wrong else "wrong -"
         fa = f"neither {neither:>4}  {fa:>10}"
         print(f"{s.id}  L {n['L']:4d}  R {n['R']:4d}  {mins:4.1f} min  {fa}  "
-              f"probes {hits:>4}{vol}{'' if s.ended else '  (not closed)'}{_eq_label(s)}")
+              f"probes {hits:>4}{vol}{'' if s.ended else '  (not closed)'}{_eq_label(s)}{_origin(s)}")
     if centring:
         print("\nCentring sessions:")
     for s in centring:
@@ -836,7 +985,12 @@ def cmd_sessions(args):
         mins = s.trials[-1].t / 60 if s.trials else 0
         left = f"{np.mean([t.left for t in live]):.0%}" if live else "-"
         print(f"{s.id}  {len(live):4d} trials  {mins:4.1f} min  level {s.level_dbfs:+.0f}  heard left {left:>4}"
-              f"{'' if s.ended else '  (not closed)'}{_eq_label(s)}")
+              f"{'' if s.ended else '  (not closed)'}{_eq_label(s)}{_origin(s)}")
+
+
+def _origin(s) -> str:
+    """Where a merged session came from, for the listing ("" if it didn't)."""
+    return f"  [from {s.merged_from}]" if s.merged_from else ""
 
 
 def _eq_label(s) -> str:
@@ -2060,7 +2214,7 @@ def main(argv=None):
     n.add_argument("name")
     n.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
 
-    s = sub.add_parser("profiles", help="list headphone profiles, add, change, rename, move or delete one")
+    s = sub.add_parser("profiles", help="list headphone profiles, add, change, rename, move, merge or delete one")
     s.set_defaults(func=cmd_profiles)
     actions = s.add_subparsers(dest="action")
     n = actions.add_parser("new", help="create a profile")
@@ -2080,6 +2234,11 @@ def main(argv=None):
     n.add_argument("new")
     n = actions.add_parser("delete", help="delete a profile and all its sessions (asks first)")
     n.add_argument("name")
+    n.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+    n = actions.add_parser("merge", help="move every session of the other profiles into the first, then delete "
+                                         "them (asks first; the same kind only)")
+    n.add_argument("name", metavar="INTO")
+    n.add_argument("sources", nargs="+", metavar="FROM")
     n.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
 
     s = sub.add_parser("sessions", help="list a profile's sessions, or delete one")

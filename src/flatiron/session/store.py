@@ -117,6 +117,7 @@ class Session:
     speaker: dict | None = None
     trials: list[TrialRecord] = field(default_factory=list)
     ended: str | None = None
+    merged_from: str | None = None  # label of the profile it was merged in from (`profiles merge`)
     version: int = FORMAT_VERSION
 
     def to_json(self) -> dict:
@@ -188,6 +189,7 @@ class ThresholdSession:
     channel_checks: list = field(default_factory=list)
     trials: list[ThresholdRecord] = field(default_factory=list)
     ended: str | None = None
+    merged_from: str | None = None
     version: int = FORMAT_VERSION
 
     def to_json(self) -> dict:
@@ -259,6 +261,7 @@ class CentringSession:
     trials: list[CentringRecord] = field(default_factory=list)
     ended: str | None = None
     eq_context: dict = field(default_factory=dict)
+    merged_from: str | None = None
     version: int = FORMAT_VERSION
 
     def to_json(self) -> dict:

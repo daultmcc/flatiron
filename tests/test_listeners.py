@@ -120,6 +120,48 @@ def test_renaming_a_profile_carries_references_with_it(data, capsys):
     assert Profile("hd-600").read()["label"] == "hd 600"
 
 
+def test_merging_profiles(data, capsys, monkeypatch):
+    import shutil
+
+    from flatiron.session.store import Profile
+
+    _sim(Profile.open("A"))
+    _sim(Profile.open("B"), seed=2)
+    _sim(Profile.open("C"), seed=3)
+    _sim(Profile.open("D"), seed=4)
+    assert main(["profiles", "new", "E", "--kind", "iem"]) == 0
+    a, b = Profile("a"), Profile("b")
+    assert main(["config", "A", "--sessions", "A,B", "-w", "1"]) == 0
+    assert main(["config", "B", "-w", "1", "-k", "3"]) == 0
+    assert main(["config", "C", "-r", "consensus:B,D"]) == 0
+    # A session id B shares with A (timestamps can coincide), and a mark that refers to it.
+    clash = a.sessions()[0].id
+    shutil.copy(a.sessions_dir / f"{clash}.json", b.sessions_dir / f"{clash}.json")
+    b.update(marks=[{"ear": "L", "freq": 3000.0, "kind": "peak", "stimulus": "noise:12", "at": "x",
+                     "session": clash}])
+    n_a, n_b = len(a.sessions()), len(b.sessions())
+    capsys.readouterr()
+    assert main(["profiles", "merge", "A", "E", "-y"]) == 1 and "different kinds" in capsys.readouterr().out
+    assert main(["profiles", "merge", "A", "A", "-y"]) == 1
+    assert main(["profiles", "merge", "A", "B", "-y"]) == 1 and "C uses it" in capsys.readouterr().out
+    assert main(["config", "C", "--reset", "reference"]) == 0
+    monkeypatch.setattr("builtins.input", lambda q: "n")
+    capsys.readouterr()
+    assert main(["profiles", "merge", "A", "B"]) == 0
+    out = capsys.readouterr().out
+    assert "Not merged" in out and b.path.exists()
+    # Only what's non-default and differs from A's is reported dropped.
+    assert "--k-narrow 3" in out and "--width" not in out
+    assert main(["profiles", "merge", "A", "B", "-y"]) == 0 and not b.dir.exists()
+    assert a.read()["pool"] is None and len(a.sessions()) == n_a + n_b
+    assert {s.profile for s in a.sessions()} == {"a"}
+    assert sum(s.merged_from == "B" for s in a.sessions()) == n_b
+    assert a.read()["marks"][-1]["session"] == f"{clash}-2"
+    capsys.readouterr()
+    assert main(["sessions", "A"]) is None and "[from B]" in capsys.readouterr().out
+    assert main(["report", "A", "-H"]) == 0
+
+
 def test_deleting_profiles_and_listeners_asks_first(data, capsys, monkeypatch):
     from flatiron.session.store import Listener, Profile
 
