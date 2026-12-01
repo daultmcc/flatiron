@@ -72,8 +72,9 @@ DOF = 4  # the proposals are multivariate t
 SEED = 20261108  # fixed, not derived from the data: the same draws every time
 HUBER_ITERS = 100
 # The averaged Jacobian (DESIGN.md, "The joint baseline"): refits to the data
-# perturbed by its own error, in antithetic pairs, each with fewer importance
-# draws (their Monte Carlo error averages out over the refits).
+# perturbed by its own error, independent draws (they beat antithetic pairs
+# against a bootstrap), each with fewer importance draws (their Monte Carlo
+# error averages out over the refits).
 NOISE_REFITS = 32
 NOISE_DRAWS = 500
 NOISE_SEED = 20261201
@@ -248,7 +249,7 @@ def averaged_jacobian(grids: list[np.ndarray], data: list[np.ndarray], covs: lis
                       draws: int = NOISE_DRAWS) -> np.ndarray:
     """The joint baseline's Jacobian averaged over the data's own error:
     E[J(D + e)], e ~ N(0, Σ) with each ear's Σ (the ears independent), from
-    refits to fixed antithetic perturbations. The local J describes the
+    refits to fixed random perturbations. The local J describes the
     baseline's response to an infinitesimal change; where a point sits near the
     edge between tonality and feature it's steeper (or flatter) than the
     response to a change the size of the data's error, which the residual's
@@ -256,12 +257,11 @@ def averaged_jacobian(grids: list[np.ndarray], data: list[np.ndarray], covs: lis
     sd = [np.sqrt(np.clip(np.diag(C), 1e-12, None)) for C in covs]
     roots = [_cov_root(C) for C in covs]
     n = sum(g.size for g in grids)
-    z = np.random.default_rng(NOISE_SEED).standard_normal((refits // 2, n))
+    z = np.random.default_rng(NOISE_SEED).standard_normal((refits, n))
     ends = np.cumsum([0] + [g.size for g in grids])
     J = np.zeros((n, n))
-    for sign in (1.0, -1.0):
-        for zk in z:
-            e = [A @ zk[a:b] for A, a, b in zip(roots, ends[:-1], ends[1:])]
-            J += fit_shared_joint_baseline(grids, [d + sign * x for d, x in zip(data, e)], sd, max_width_oct,
-                                           penalty, draws=draws).jacobian
-    return J / (2 * (refits // 2))
+    for zk in z:
+        e = [A @ zk[a:b] for A, a, b in zip(roots, ends[:-1], ends[1:])]
+        J += fit_shared_joint_baseline(grids, [d + x for d, x in zip(data, e)], sd, max_width_oct,
+                                       penalty, draws=draws).jacobian
+    return J / refits
