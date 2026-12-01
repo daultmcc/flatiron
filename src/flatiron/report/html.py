@@ -260,17 +260,6 @@ def interaural_note(pf: ProfileFit) -> str | None:
     return out
 
 
-def balance_text(pf: ProfileFit) -> str | None:
-    """The channel balance, short: '+0.2 ± 0.2 dB left' (the louder side): the
-    tonality's, or without a baseline to take the features out, the contours'."""
-    info = pf.fits["L"].interaural if pf.fits else None
-    if not info:
-        return None
-    c, sd = pf.correction.balance or (info["c_db"], info["c_sd"])
-    side = "" if round(abs(c), 1) == 0 else " left" if c > 0 else " right"
-    return f"channel balance {'+' if side else ''}{abs(c):.1f} ± {sd:.1f} dB{side}"
-
-
 def _n(n: int, what: str) -> str:
     return f"{n} {what}{'' if n == 1 else 's'}"
 
@@ -309,7 +298,7 @@ def unanchored_broad_warning(st) -> str | None:
 
 
 def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
-    """balance: include the channel-balance line (the HTML page has it in its header instead)."""
+    """balance: include the channel-balance line (the HTML page has it in its Loudness contour section instead)."""
     st = pf.correction.settings
     out = ["Speaker profile: evidence about your ears, so no correction."] if speaker else []
     if not speaker and pf.anchor_missing():
@@ -386,17 +375,16 @@ def write_report(profile: Profile, pf: ProfileFit, path: Path | None = None) -> 
     ears = list(corr.ears.items())
     ear_head = lambda e: f"<h3>{EAR_NAMES[e]} ear</h3>"
 
-    balance = None if speaker else balance_text(pf)
-    top = (f"{listener_prefix(profile)}{now:%Y-%m-%d %H:%M}" + ("" if speaker else f" · preamp {corr.preamp_db:+.1f} dB")
-           + (f" · {balance}" if balance else ""))
+    top = f"{listener_prefix(profile)}{now:%Y-%m-%d %H:%M}" + ("" if speaker else f" · preamp {corr.preamp_db:+.1f} dB")
     out = [f"<h1>Flatiron fit · {html.escape(label)}</h1>",
            '<p class="meta">' + "<br>".join(html.escape(x) for x in [top] + count_lines(profile, pf, speaker)) + "</p>"]
     out += [f'<p class="note">{html.escape(n)}</p>' for n in top_notes(pf, speaker, balance=False)]
 
     out.append("<h2>Loudness contour</h2>")
-    tilt = tilt_text(pf)
-    if tilt:
-        out.append(f'<p class="meta">{html.escape(tilt)}</p>')
+    # The balance's tonality part comes from this section's fit (the baseline), so it goes here.
+    meta = [x for x in (None if speaker else interaural_note(pf), tilt_text(pf)) if x]
+    if meta:
+        out.append('<p class="meta">' + "<br>".join(html.escape(x) for x in meta) + "</p>")
     out.append(_columns([
         ear_head(e)
         + _picture(ear_figure(c, c.session_R, "light", st.f_lo, st.f_hi, speaker),

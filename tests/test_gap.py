@@ -94,13 +94,15 @@ def test_from_sessions(tmp_path, monkeypatch):
     assert "plus your loudness-threshold gap" in reference_description(pf.correction.settings, pf)
     page = write_report(prof, pf, tmp_path / "r.html").read_text()
     assert "<h2>Thresholds</h2>" in page and "listener&#x27;s, from 1 profile)" in page and page.count("alt=\"The loudness-threshold gap\"") == 1 and "Psychometric spread" in page
-    # The header: the balance after the preamp, then each kind of session on its own line; no balance box.
+    # The header: the preamp, then each kind of session on its own line; the balance opens the contour section.
     import re
 
     from flatiron.report.html import count_lines
 
     top = re.search(r'<p class="meta">(.*?)</p>', page).group(1).split("<br>")
-    assert re.search(r"preamp [+-]\d+\.\d dB · channel balance \+?\d+\.\d ± \d+\.\d dB( left| right)?$", top[0])
+    assert re.search(r"preamp [+-]\d+\.\d dB$", top[0])
+    contour = re.search(r'<h2>Loudness contour</h2>\s*<p class="meta">(.*?)</p>', page).group(1).split("<br>")
+    assert contour[0].startswith("Channel balance (left − right") and contour[1].startswith("Tilt relative to reference")
     lines = count_lines(prof, pf, False)
     assert top[1:] == lines and lines[0].startswith("Comparison: 1 session · Left ")
     n = {e: int(re.search(rf"{w} (\d+) trials", lines[1]).group(1)) for e, w in (("L", "Left"), ("R", "Right"))}
