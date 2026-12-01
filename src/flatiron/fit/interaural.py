@@ -45,7 +45,7 @@ MIN_CENTRING_BW_OCT = 0.5  # narrower bands gave no stable image to place (DESIG
 MIN_THRESHOLD_SIGNAL = 100  # signal trials before a profile's thresholds count
 THRESHOLD_SD_SCALE = 1.3  # the threshold fit's error bars covered ~75% in simulation: widened
 BIAS_CACHE_KEEP = 200
-VERSION = "1"
+VERSION = "2"
 
 
 @dataclass
@@ -130,10 +130,8 @@ def profile_rows(profile: Profile, sessions: list[Session], grids: dict) -> Prof
             if t.undone:
                 continue
             x = _ear_rows(grids, ref, t.ear[0], [t.f_a], [key]) - _ear_rows(grids, ref, t.ear[1], [t.f_b], [key])
-            o = 1.0 if t.a_first else -1.0
-            nL = grids["L"].size
-            x[0, nL] += 0.5 * o  # the time-order bias: the mean of the ears'
-            x[0, -1] += 0.5 * o
+            # No time-order bias: the ears' own, applied here, fitted far worse
+            # than none (DESIGN.md, "Using cross-ear trials").
             cX.append(x[0]), coff.append(t.offset), cy.append(float(t.a_louder))
             csg.append(1.0 if t.ear[0] == "L" else -1.0)
     zX, zoff, zy = [], [], []

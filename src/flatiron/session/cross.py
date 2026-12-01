@@ -57,14 +57,14 @@ class CrossPlanner:
         self.f_lo, self.f_hi = cross_range(scheduler.measured)
         self.centre = log_grid(self.f_lo, self.f_hi)
         self.rng = np.random.default_rng([seed, 0xC205])
-        # Per answer: the known part of the probit argument (curve difference,
-        # offset, time-order bias), the sign of the L−R offset in it (+1: A in
+        # Per answer: the known part of the probit argument (curve difference
+        # and offset; no time-order bias, as in the fit), the sign of the L−R offset in it (+1: A in
         # the left ear), and the answer.
         self.known: list[float] = []
         self.sign: list[float] = []
         self.a_louder: list[bool] = []
         for t in history:
-            self._add(t.ear, t.f_a, t.f_b, t.offset, t.a_first, t.a_louder, current=False)
+            self._add(t.ear, t.f_a, t.f_b, t.offset, t.a_louder, current=False)
 
     @property
     def active(self) -> bool:
@@ -80,9 +80,6 @@ class CrossPlanner:
         grid, curve = centred_curve(st.fit, self.centre, st.current if current else None)
         return float(band_matrix(grid, [f], [self.sched.stimulus_key])[0] @ curve)
 
-    def _bias(self) -> float:
-        return float(np.mean([st.fit.bias_db for st in self.sched.ears.values()]))
-
     def offset_estimate(self) -> float:
         """MAP of the overall L−R level difference (dB) from the cross answers."""
         if not self.known:
@@ -95,9 +92,9 @@ class CrossPlanner:
 
         return float(minimize_scalar(nlp, bounds=(-20, 20), method="bounded").x)
 
-    def _add(self, ear, f_a, f_b, offset, a_first, a_louder, current=True):
+    def _add(self, ear, f_a, f_b, offset, a_louder, current=True):
         diff = self._level(ear[0], f_a, current) - self._level(ear[1], f_b, current)
-        self.known.append(diff + offset + self._bias() * (1 if a_first else -1))
+        self.known.append(diff + offset)
         self.sign.append(1.0 if ear[0] == "L" else -1.0)
         self.a_louder.append(bool(a_louder))
 
@@ -114,7 +111,7 @@ class CrossPlanner:
         c = self.offset_estimate() * (1 if ear[0] == "L" else -1)
         diff = self._level(ear[0], f_a, True) - self._level(ear[1], f_b, True)
         jitter = float(np.clip(rng.normal() * JITTER_SD, -MAX_JITTER, MAX_JITTER))
-        off = -(diff + c) - self._bias() * (1 if a_first else -1) + jitter
+        off = -(diff + c) + jitter
         off = float(np.clip(off, -self.sched.cfg.max_delta_db, self.sched.cfg.max_delta_db))
         cfg = self.sched.cfg
         coin = rng.random() < 0.5  # drawn either way, so a seed gives the same trials with matching on or off
@@ -132,8 +129,7 @@ class CrossPlanner:
         return TrialPlan(ear, f_a, f_b, da, db, a_first, rove, False)
 
     def record(self, plan: TrialPlan, a_louder: bool, known_gain_db=(0.0, 0.0)) -> None:
-        self._add(plan.ear, plan.f_a, plan.f_b, plan.offset + known_gain_db[0] - known_gain_db[1],
-                  plan.a_first, a_louder)
+        self._add(plan.ear, plan.f_a, plan.f_b, plan.offset + known_gain_db[0] - known_gain_db[1], a_louder)
 
     def pop_last(self) -> None:
         for lst in (self.known, self.sign, self.a_louder):

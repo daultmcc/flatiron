@@ -131,8 +131,9 @@ class SimulatedListener:
     def p_a_louder(self, ear, f_a, f_b, offset, a_first=None):
         """ear: "L" or "R"; a cross-ear trial's "LR" or "RL" (A's ear, then B's)."""
         sigma = noise_sd(f_a, f_b, self.sigma0, self.d0, self.treble_noise)
-        order = 0.0 if a_first is None else np.where(a_first, 1.0, -1.0)
         ear_a, ear_b = (ear[0], ear[1]) if len(ear) == 2 else (ear, ear)
+        # No time-order bias across the ears (DESIGN.md, "Using cross-ear trials").
+        order = 0.0 if a_first is None or ear_a != ear_b else np.where(a_first, 1.0, -1.0)
         balance = 0.0 if ear_a == ear_b else self.channel_offset_db * (1 if ear_a == "L" else -1)
         z = (self.heard_level(ear_a, f_a) - self.heard_level(ear_b, f_b) + np.asarray(offset) + balance
              + self.order_bias_db * order + pitch_bias.offsets(f_a, f_b, self.pitch)) / sigma
