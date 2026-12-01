@@ -132,6 +132,26 @@ def test_each_session_takes_the_other_ears_deviation_in_that_session():
     assert np.allclose(s1.cov, b.M @ (2 * fits["L"].cov) @ b.M.T + b.other_cov)
 
 
+@pytest.mark.parametrize("gain", [0.0, 1.5])
+def test_the_tonality_balance_takes_the_features_out_of_c_p(gain):
+    """Matched drivers but a deep dip in one ear: the contours' balance c_p is
+    pulled by the dip, the tonality's isn't. A real gain difference between
+    the channels stays in both."""
+    from flatiron.model.grid import interp_matrix
+
+    common = -1.0 * X + bump(9000, 1.5, 4.0)
+    dip = bump(6000, 0.3, -8.0)
+    fits = {"L": _fit_of(common + dip + gain), "R": _fit_of(common)}
+    c = float(interp_matrix(G, log_grid(1000, 13000)).mean(axis=0) @ dip) + gain  # absolute: L less R
+    for f in fits.values():
+        f.interaural = {"c_db": c, "c_sd": 0.2, "ref_hz": [1000.0, 13000.0]}
+    for kind in ("robust", "joint"):
+        value, sd = correct(fits, CorrectionSettings(reference="none", baseline=kind)).balance
+        assert abs(c - gain) > 0.5
+        assert abs(value - gain) < 0.25 and 0.19 < sd < 1.0
+    assert correct({e: _fit_of(f.L) for e, f in fits.items()}, CorrectionSettings(reference="none")).balance is None
+
+
 # -- features --------------------------------------------------------------
 
 def test_features_classify_and_test_significance():

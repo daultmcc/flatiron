@@ -246,8 +246,14 @@ def interaural_note(pf: ProfileFit) -> str | None:
     src = [f"{n} {what}" for n, what in ((info["cross_trials"], "cross-ear"), (info["centring_trials"], "centring"),
                                          (thr["trials"] if thr else 0, "threshold"))
            if n] + (["thresholds"] if info["threshold"] else [])
-    out = (f"Channel balance (left − right, {lo / 1000:g}–{hi / 1000:g} kHz): {info['c_db']:+.1f} ± "
-           f"{info['c_sd']:.1f} dB, from {', '.join(src)}.")
+    bal = pf.correction.balance
+    if bal is None:
+        out = (f"Channel balance (left − right, {lo / 1000:g}–{hi / 1000:g} kHz): {info['c_db']:+.1f} ± "
+               f"{info['c_sd']:.1f} dB, from {', '.join(src)}.")
+    else:
+        out = (f"Channel balance (left − right, {lo / 1000:g}–{hi / 1000:g} kHz): {bal[0]:+.1f} ± {bal[1]:.1f} dB "
+               f"in the tonality, {info['c_db']:+.1f} ± {info['c_sd']:.1f} in the whole contours, "
+               f"from {', '.join(src)}.")
     if info["b_db"] is not None:
         out += (f" Your cross-ear bias, left out of it: {info['b_db']:+.1f} ± {info['b_sd']:.1f} dB "
                 f"(from {info['b_profiles']} profile{'' if info['b_profiles'] == 1 else 's'}).")
@@ -255,13 +261,14 @@ def interaural_note(pf: ProfileFit) -> str | None:
 
 
 def balance_text(pf: ProfileFit) -> str | None:
-    """The two-ear fit's channel balance, short: '+0.2 ± 0.2 dB left' (the louder side)."""
+    """The channel balance, short: '+0.2 ± 0.2 dB left' (the louder side): the
+    tonality's, or without a baseline to take the features out, the contours'."""
     info = pf.fits["L"].interaural if pf.fits else None
     if not info:
         return None
-    c = info["c_db"]
+    c, sd = pf.correction.balance or (info["c_db"], info["c_sd"])
     side = "" if round(abs(c), 1) == 0 else " left" if c > 0 else " right"
-    return f"channel balance {'+' if side else ''}{abs(c):.1f} ± {info['c_sd']:.1f} dB{side}"
+    return f"channel balance {'+' if side else ''}{abs(c):.1f} ± {sd:.1f} dB{side}"
 
 
 def _n(n: int, what: str) -> str:

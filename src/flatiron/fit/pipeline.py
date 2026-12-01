@@ -232,6 +232,7 @@ class EarCorrection:
     # The baseline's SD from the data's error, through J (both ears' data, for a
     # shared one): how far it would move with other data. None without a baseline.
     baseline_err: np.ndarray | None = None
+    R_cov: np.ndarray | None = None  # the residual's covariance (R_sd is its diagonal)
 
     @property
     def filters(self) -> list[PeakingFilter]:
@@ -344,6 +345,8 @@ class _Base:
     # session id: (shift of the residual, its covariance, its deviation's covariance).
     other_cov: np.ndarray | None = None
     other_groups: dict = field(default_factory=dict)
+    # Shared, on the left ear's: Cov(R_L, R_R), through the baseline.
+    cross_cov: np.ndarray | None = None
 
     @property
     def M(self) -> np.ndarray:
@@ -465,6 +468,11 @@ def shared_bases(inputs: dict[str, EarInput], settings: CorrectionSettings) -> d
                         base.other_groups[sid] = (-Jo @ fo.u[k], Jo @ fo.group_cov[k] @ Jo.T,
                                                   Jo @ fo.group_u_cov[k] @ Jo.T)
         out[e] = base
+    if set(ears) == {"L", "R"}:
+        # R_L = M_L D_L − J_LR D_R and R_R = −J_RL D_L + M_R D_R, the ears' errors independent.
+        L, R = sl["L"], sl["R"]
+        out["L"].cross_cov = (-out["L"].M @ inputs["L"].cov_D @ J[R, L].T
+                              - J[L, R] @ inputs["R"].cov_D @ out["R"].M.T)
     return out
 
 
@@ -650,7 +658,7 @@ def correct_ear(ear: str, fit: ProbitFit, settings: CorrectionSettings = Correct
     return EarCorrection(ear, g, L_out, L_sd, E_out, base.values, R, R_sd, feats, C, freqs, target, sd, ff,
                          left, checked, session_R,
                          [] if fit.group_trials is None else [int(n) for n in fit.group_trials if n],
-                         comp, fixed, consensus, base.sd, anchor, clipped, None if match else base.err(cov_D))
+                         comp, fixed, consensus, base.sd, anchor, clipped, None if match else base.err(cov_D), cov_R)
 
 
 def consensus_references(splits: dict[str, SplitConsensus], settings: CorrectionSettings, key: str = "",
@@ -718,6 +726,9 @@ class Correction:
     settings: CorrectionSettings
     ears: dict[str, EarCorrection]
     preamp_db: float  # common to both channels, so the L/R balance is kept
+    # The tonality's channel balance, left − right (dB, and its SD): c_p less
+    # the features' part of it (see tonality_balance). None without c_p.
+    balance: tuple[float, float] | None = None
 
     def summary(self) -> dict:
         """JSON-able summary for profile.json."""
@@ -752,4 +763,26 @@ def correct(fits: dict[str, ProbitFit], settings: CorrectionSettings = Correctio
                            base=bases.get(e), anchor=anchor)
             for e in fits}
     pre = min(preamp_db(c.filters) for c in ears.values())
-    return Correction(settings, ears, pre)
+    return Correction(settings, ears, pre, tonality_balance(fits, ears, bases, settings))
+
+
+def tonality_balance(fits: dict[str, ProbitFit], ears: dict[str, EarCorrection], bases: dict[str, _Base],
+                     settings: CorrectionSettings) -> tuple[float, float] | None:
+    """The channel balance of the tonality alone (DESIGN.md, "Using cross-ear
+    trials"): c_p, the contours' balance over the reference range, less what
+    the features add to it there, m_L·R_L − m_R·R_R (each ear's residual
+    averaged as c_p averages its contour). R is taken from the uncorrected
+    curve, L − E less the baseline. Its SD adds c_p's and the residuals' (with
+    their covariance through a shared baseline), the two taken as independent."""
+    info = fits["L"].interaural if "L" in fits else None
+    if not info or set(ears) != {"L", "R"} or settings.method != "features":
+        return None
+    lo, hi = info["ref_hz"]
+    m = {e: interp_matrix(c.grid, log_grid(lo, hi)).mean(axis=0) for e, c in ears.items()}
+    feat = {e: c.L - c.E - c.baseline for e, c in ears.items()}
+    value = float(info["c_db"]) - float(m["L"] @ feat["L"] - m["R"] @ feat["R"])
+    var = float(info["c_sd"]) ** 2 + sum(float(m[e] @ ears[e].R_cov @ m[e]) for e in ("L", "R"))
+    cross = bases.get("L").cross_cov if bases.get("L") is not None else None
+    if cross is not None:
+        var -= 2 * float(m["L"] @ cross @ m["R"])
+    return value, float(np.sqrt(max(var, 0.0)))
