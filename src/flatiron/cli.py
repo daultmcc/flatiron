@@ -196,7 +196,7 @@ def _launch(args, sweep: bool, profile=None, **extra):
     """extra: RunSettings overrides (verify: preview, max_trials)."""
     from dataclasses import replace
 
-    from flatiron.session.runner import TrialRunner
+    from flatiron.session.runner import TrialRunner, warm
     from flatiron.session.sweep import SweepTiming
     from flatiron.ui.app import FlatironApp
 
@@ -239,7 +239,7 @@ def _launch(args, sweep: bool, profile=None, **extra):
         return 1
     settings_now = lambda: replace(settings(), tincan=tincan)
     app = FlatironApp(lambda: TrialRunner(profile, settings_now(), device=device), _player(args), sweep=sweep,
-                      sweep_timing=timing, sweep_eq=sweep_eq)
+                      sweep_timing=timing, sweep_eq=sweep_eq, prepare=lambda: warm(profile))
     app.run()
     return 0
 
@@ -282,6 +282,7 @@ def _launch_detection(args, prof, mode: str):
     """A threshold or centring session (DESIGN.md, "Threshold sessions",
     "Centring sessions")."""
     from flatiron.session.centring import CentringRunner, CentringSettings
+    from flatiron.session.runner import warm
     from flatiron.session.threshold import ThresholdRunner, ThresholdSettings
     from flatiron.ui.app import FlatironApp
 
@@ -298,7 +299,9 @@ def _launch_detection(args, prof, mode: str):
         return 1
     device = _device_info(args)
     settings.tincan = _tincan(args, device)
-    FlatironApp(lambda: runner(prof, settings, device=device), _player(args)).run()
+    # Centring starts from the profile's fits; threshold sessions need none.
+    prepare = (lambda: warm(prof)) if mode == "centre" else None
+    FlatironApp(lambda: runner(prof, settings, device=device), _player(args), prepare=prepare).run()
     return 0
 
 

@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 
 from flatiron.audio.player import NullPlayer
@@ -5,12 +7,13 @@ from flatiron.session.runner import RunSettings, TrialRunner
 from flatiron.session.scheduler import SchedulerConfig
 from flatiron.session.store import Profile
 from flatiron.session.sweep import SweepTiming
-from flatiron.ui.app import ChannelCheckScreen, FlatironApp, SessionEndScreen, SweepScreen, TrialScreen
+from flatiron.ui.app import (ChannelCheckScreen, FlatironApp, IntroScreen, PreparingScreen, SessionEndScreen,
+                             SweepScreen, TrialScreen)
 
 CFG = SchedulerConfig(block_size=20, min_trials_noise_fit=10_000)
 
 
-def make_app(tmp_path, sweep=False, minutes=12.0, sweep_eq=None, device=None):
+def make_app(tmp_path, sweep=False, minutes=12.0, sweep_eq=None, device=None, prepare=None):
     prof = Profile.open("ui test", root=tmp_path)
     settings = RunSettings(session_minutes=minutes)
     runners = []
@@ -20,7 +23,7 @@ def make_app(tmp_path, sweep=False, minutes=12.0, sweep_eq=None, device=None):
         return runners[-1]
 
     app = FlatironApp(make, NullPlayer(), sweep=sweep, sweep_timing=SweepTiming(duration=2.0, gap=0.2),
-                      sweep_eq=sweep_eq)
+                      sweep_eq=sweep_eq, prepare=prepare)
     return app, runners, prof
 
 
@@ -155,6 +158,36 @@ async def test_time_limit_ends_session_and_next_session_reseats(tmp_path):
         assert len(runners) == 2 and runners[1].prior_trials["L"] + runners[1].prior_trials["R"] == 1
     # The second session was left before any trials, so it is not kept.
     assert len(prof.sessions()) == 1
+
+
+async def test_sessions_wait_for_prepare_and_say_so(tmp_path):
+    """The fits are made off the UI thread: before the first session and from
+    the end of each; a session that has to wait shows the same screen."""
+    go, calls = threading.Event(), []
+
+    def prepare():
+        calls.append(1)
+        go.wait(5)
+
+    app, runners, _ = make_app(tmp_path, minutes=0.02, prepare=prepare)
+    async with app.run_test() as pilot:
+        await wait_for(pilot, lambda: isinstance(app.screen, PreparingScreen))
+        assert not runners
+        go.set()
+        await wait_for(pilot, lambda: isinstance(app.screen, IntroScreen))
+        go.clear()
+        await pass_channel_check(app, pilot)
+        scr = app.screen
+        await wait_for(pilot, lambda: scr.accepting)
+        await pilot.pause(1.3)
+        await pilot.press("up")
+        await wait_for(pilot, lambda: isinstance(app.screen, SessionEndScreen))
+        assert len(calls) == 2  # started as the session ended
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, PreparingScreen))
+        go.set()
+        await wait_for(pilot, lambda: isinstance(app.screen, ChannelCheckScreen))
+        assert len(runners) == 2 and len(calls) == 2
 
 
 async def test_sweep_taps_become_marks(tmp_path):

@@ -6,7 +6,7 @@ import pytest
 from flatiron.apo import parse_apo
 from flatiron.audio.stimulus import StimulusSpec, stimulus_key
 from flatiron.model.grid import log_grid, octaves
-from flatiron.session.runner import RunSettings, TrialRunner
+from flatiron.session.runner import RunSettings, TrialRunner, warm
 from flatiron.session.scheduler import SchedulerConfig
 from flatiron.session.store import Profile, Session, slugify
 from flatiron.session.sweep import SweepTiming, pair_taps, sweep_signal
@@ -101,6 +101,23 @@ def test_next_session_resumes_from_history(tmp_path):
     trials, _ = prof.history()
     assert len(trials["L"]) == 30
     assert r2.session.id != r1.session.id
+
+
+def test_warm_leaves_nothing_for_the_runner_to_fit(tmp_path, monkeypatch):
+    prof = Profile.open("x", root=tmp_path)
+    lis = SimulatedListener({e: design_example(e) for e in "LR"}, seed=0)
+    r1 = TrialRunner(prof, config=FAST_CFG, seed=1)
+    answer_like(lis, r1, 60)
+    r1.finish()
+    warm(prof, FAST_CFG)
+
+    def no(*a, **k):
+        raise AssertionError("fitted after warm()")
+
+    for name in ("flatiron.fit.run.fit_hierarchical", "flatiron.fit.run.fit_shared_noise",
+                 "flatiron.model.hierarchical.fit_pitch_bias"):
+        monkeypatch.setattr(name, no)
+    TrialRunner(prof, config=FAST_CFG, seed=2)
 
 
 def test_catch_accuracy(tmp_path):

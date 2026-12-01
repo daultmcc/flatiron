@@ -85,6 +85,22 @@ class PreparedTrial:
     tincan_gain_b: float = 0.0
 
 
+def warm(profile: Profile, config: SchedulerConfig = SchedulerConfig()) -> None:
+    """Fit and cache what a TrialRunner (or CentringRunner) for the profile
+    starts from: the listener's noise and each ear's fit. A miss refits the
+    noise across every profile, which can take seconds, so the UI does this
+    off its thread (DESIGN.md, "Session flow")."""
+    from flatiron.fit.run import cached_fit, listener_noise
+
+    noise = listener_noise(profile.dir.parent.parent)
+    if profile.kind == "speaker" or not config.estimate_tau:
+        return
+    hist, grids = profile.history()
+    for e in EARS:
+        if e in grids and len(hist[e]) >= 2:
+            cached_fit(profile, hist[e], np.asarray(grids[e], float), noise[e])
+
+
 class TrialRunner:
     def __init__(self, profile: Profile, settings: RunSettings = RunSettings(),
                  config: SchedulerConfig = SchedulerConfig(), seed: int | None = None,

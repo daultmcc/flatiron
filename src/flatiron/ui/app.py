@@ -10,6 +10,7 @@ end screen. The fitted curve is never shown during trials.
 """
 
 import random
+import threading
 import time
 from typing import Callable
 
@@ -28,6 +29,7 @@ from flatiron.session.runner import PreparedTrial, TrialRunner
 from flatiron.session.sweep import SweepTiming, pair_taps, sweep_signal
 
 ITI_S = 0.5  # pause between an answer and the next trial
+PREPARING_SHOW_S = 0.3  # a session that waits longer than this for its fits says so
 
 
 def khz(f: float) -> str:
@@ -165,6 +167,15 @@ def level_freqs(lo: float, hi: float, n: int = 8) -> list[float]:
     if b / a < 2:
         a, b = lo, hi
     return [float(round(f, -1)) for f in np.geomspace(a, b, n)]
+
+
+class PreparingScreen(MessageScreen):
+    """While the fits a session starts from are made (FlatironApp.prepare)."""
+
+    BINDINGS = [Binding("escape,q", "app.quit", "Quit")]
+
+    def on_mount(self):
+        self.say("Fitting...", "Updating the fits with the latest trials. This takes a few seconds.")
 
 
 class ConfirmScreen(ModalScreen):
@@ -995,7 +1006,12 @@ class FlatironApp(App):
     """One flow for every kind of session (DESIGN.md, "Session flow"): an
     introduction → the level → per session: channel check → sweep (the first,
     if asked) → trials → the screen between sessions. Speaker blocks have their
-    earplug and position screens in place of the channel check."""
+    earplug and position screens in place of the channel check.
+
+    prepare: makes the fits a runner starts from (session.runner.warm), so
+    make_runner is quick. It runs off the UI thread: from the end of each
+    session (the listener rests meanwhile), and before the first. A session
+    that has to wait for it shows PreparingScreen."""
 
     CSS = CSS
     TITLE = "Flatiron"
@@ -1003,9 +1019,11 @@ class FlatironApp(App):
 
     def __init__(self, make_runner: Callable[[], TrialRunner], player, sweep: bool = False,
                  sweep_timing: SweepTiming = SweepTiming(), clock: Callable[[], float] = time.monotonic,
-                 sweep_eq=None):
+                 sweep_eq=None, prepare: Callable[[], None] | None = None):
         super().__init__()
         self.sweep_eq = sweep_eq
+        self.prepare = prepare
+        self.preparing: threading.Thread | None = None
         self.make_runner = make_runner
         self.player = player
         self.do_sweep = sweep
@@ -1018,7 +1036,54 @@ class FlatironApp(App):
     def on_mount(self):
         self.start_session()
 
+    def start_preparing(self):
+        """Start the fits for the next session in the background."""
+        if self.prepare is None:
+            return
+
+        def work():
+            try:
+                self.prepare()
+            except Exception:
+                pass  # make_runner meets it again, and reports it
+
+        self.preparing = threading.Thread(target=work, daemon=True)
+        self.preparing.start()
+
     def start_session(self, last: str = ""):
+        """The next session, once its fits are made (PreparingScreen after a
+        moment's wait, so a quick start doesn't flash it)."""
+        if self.prepare is None:
+            self.begin_session(last)
+            return
+        if self.preparing is None:
+            self.start_preparing()
+        waiting = self.preparing
+        shown = []
+
+        def show():
+            shown.append(PreparingScreen())
+            self.push_screen(shown[0])
+
+        timer = self.set_timer(PREPARING_SHOW_S, show)
+
+        def ready():
+            timer.stop()
+            self.preparing = None
+            if shown and self.screen is shown[0]:
+                self.pop_screen()
+            self.begin_session(last)
+
+        def wait():
+            waiting.join()
+            try:
+                self.call_from_thread(ready)
+            except RuntimeError:  # the app has quit meanwhile
+                pass
+
+        self.run_worker(wait, thread=True, group="prepare")
+
+    def begin_session(self, last: str = ""):
         last_ear = self.runner.speaker["open_ear"] if self.runner is not None and self.runner.speaker else None
         self.runner = self.make_runner()
         from flatiron.session.store import qualified
@@ -1088,6 +1153,7 @@ class FlatironApp(App):
     def after_trials(self, reason):
         self.runner.finish()
         self.sessions_run += 1
+        self.start_preparing()
         if self.runner.speaker and reason != "quit":
             # Straight on to the next block's setup screen, which says how this one went.
             from flatiron.session.speaker import next_block
