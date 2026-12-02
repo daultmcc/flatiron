@@ -1883,6 +1883,69 @@ def _merge_files(specs):
     return files
 
 
+def _export_names(prof) -> tuple[str, str]:
+    """The label and slug an export is named by: with several listeners, the
+    listener's too, so two people's presets for the same headphones don't collide."""
+    from flatiron.session.store import listener_of, several_listeners
+
+    label, slug = prof.read()["label"], prof.slug
+    if several_listeners():
+        who = listener_of(prof)
+        label, slug = f"{who.label} {label}", f"{who.slug}-{slug}"
+    return label, slug
+
+
+def _export_contour(prof, args) -> int:
+    """export --contour: the relative loudness contour of both ears, for TinCan."""
+    from datetime import datetime
+    from pathlib import Path
+
+    from flatiron.export import tincan
+    from flatiron.export.contour import relative_contour
+    from flatiron.session.store import listener_of
+
+    if args.target != "tincan":
+        print("--contour is for TinCan only (-t tincan): the other targets can't show a contour.")
+        return 1
+    if args.merge or args.preamp is not None:
+        print("A contour isn't a correction: --merge and --preamp don't apply to --contour.")
+        return 1
+    label, _ = _export_names(prof)
+    now = datetime.now()
+    name = f"{label} Flatiron {now:%Y-%m-%d %H:%M}"  # pairs with a preset exported the same minute
+    if args.output:
+        out = Path(args.output)
+        if not out.suffix:
+            out = out.with_suffix(".toml")
+        if not out.parent.is_dir():
+            print(f"Can't write {out}: the folder {out.parent} doesn't exist.")
+            return 1
+    else:
+        out = tincan.contours_dir() / f"{tincan.slug(name)}.toml"
+        if not out.parent.is_dir():
+            print(f"Can't find TinCan's contour folder ({out.parent}): start TinCan once to create it, "
+                  "or write the contour elsewhere with -o and import it in TinCan.")
+            return 1
+    pf = _current(prof)
+    if pf is None:
+        return 1
+    try:
+        contour = relative_contour(pf)
+        text = tincan.write_contour(contour, name, f"{listener_of(prof).slug}/{prof.slug}",
+                                    pf.correction.settings.reference, now)
+        tincan.save(out, text)
+    except ValueError as e:
+        print(e)
+        return 1
+    f = contour.freq
+    print(f"Relative loudness contour, {f[0]:.0f} Hz to {f[-1] / 1000:.1f} kHz, {f.size} points; "
+          + (f"channel balance {contour.balance[0]:+.1f} ± {contour.balance[1]:.1f} dB (left − right)"
+             if contour.balance else "no channel balance measured (the ears are level on average)"))
+    print(f"TinCan contour \"{name}\"" + (": saved to TinCan's contours (a running TinCan picks it up "
+                                           "straight away)." if not args.output else f": written to {out}."))
+    return 0
+
+
 def cmd_export(args):
     from pathlib import Path
 
@@ -1893,6 +1956,8 @@ def cmd_export(args):
     prof = _profile(args)
     if prof is None or not _not_speaker(prof, "export"):
         return 1
+    if args.contour:
+        return _export_contour(prof, args)
     pref = None
     if args.merge:
         files = _merge_files(args.merge)
@@ -1922,12 +1987,7 @@ def cmd_export(args):
             print(f"Note: with this preamp the EQ boosts up to {peak:+.1f} dB at its peak, so loud "
                   "material in that band can clip.")
     ext = {"apo": ".txt", "lsp": ".cfg", "easyeffects": ".json", "pipewire": ".conf", "tincan": ".toml"}[args.target]
-    from flatiron.session.store import listener_of, several_listeners
-
-    label, slug = prof.read()["label"], prof.slug
-    if several_listeners():  # two people's presets for the same headphones mustn't collide
-        who = listener_of(prof)
-        label, slug = f"{who.label} {label}", f"{who.slug}-{slug}"
+    label, slug = _export_names(prof)
     from datetime import datetime
 
     # The export time, not the fit hash: a list of presets reads in order, and a re-export is told apart.
@@ -1969,7 +2029,7 @@ def cmd_export(args):
             out.write_text(pipewire.write(plan, label, slug))
             written.append(out)
         elif args.target == "tincan":
-            out.write_text(tincan.write(plan, preset_name))
+            tincan.save(out, tincan.write(plan, preset_name))
             written.append(out)
         elif args.target == "apo":
             # One file per channel: name_L.txt, name_R.txt.
@@ -2320,7 +2380,8 @@ def main(argv=None):
                         "otherwise each profile's comparison-only contour")
     s.set_defaults(func=cmd_compare)
 
-    s = sub.add_parser("export", help="write the current fit's correction for an EQ host")
+    s = sub.add_parser("export", help="write the current fit's correction for an EQ host "
+                                      "(or with --contour, its relative loudness contour for TinCan)")
     profile_arg(s)
     s.add_argument("-t", "--target", choices=("apo", "lsp", "easyeffects", "pipewire", "tincan"), required=True,
                    help="apo: Equalizer APO / AutoEQ text per channel (also PipeWire param_eq files); "
@@ -2329,6 +2390,9 @@ def main(argv=None):
                         "pipewire: filter-chain drop-in for ~/.config/pipewire/pipewire.conf.d/, measured through "
                         "a private filter-chain first when PipeWire is running; "
                         "tincan: TinCan preset, saved straight into TinCan's presets")
+    s.add_argument("--contour", action="store_true",
+                   help="write the relative loudness contour of both ears (level against the reference, with "
+                        "its SD) instead of the correction, for drawing under TinCan's presets; tincan only")
     s.add_argument("--merge", action="append", metavar="FILE|L=FILE|R=FILE",
                    help="preference preset (APO text) to merge in front: one FILE for both channels, or "
                         "--merge L=FILE --merge R=FILE")
@@ -2338,7 +2402,7 @@ def main(argv=None):
                         "(not for tincan, which sets its own)")
     s.add_argument("-o", "--output", metavar="FILE",
                    help="output file (apo: FILE_L.txt and FILE_R.txt); default: <profile>-<fit>.cfg/.txt "
-                        "in the current directory; tincan: TinCan's preset folder")
+                        "in the current directory; tincan: TinCan's preset folder (contours folder with --contour)")
     s.set_defaults(func=cmd_export)
 
     s = sub.add_parser("simulate", help="fit a simulated listener and report recovery")

@@ -256,3 +256,90 @@ def test_tincan_export_cli(tmp_path, monkeypatch, capsys):
     assert "preamp" not in capsys.readouterr().out
     assert main(["export", "-t", "tincan", "--preamp", "0"]) == 1
     assert main(["export", "-t", "tincan", "-o", "mine.toml"]) == 0 and (tmp_path / "mine.toml").exists()
+
+
+def _contour_fit(c_db=None, shift=3.0):
+    """A stand-in ProfileFit: two ears on different grids, the right ear `shift`
+    dB lower in its own gauge, and c_p if given."""
+    from types import SimpleNamespace
+
+    from flatiron.fit.pipeline import CorrectionSettings
+    from flatiron.model.grid import log_grid
+
+    info = None if c_db is None else {"c_db": c_db, "c_sd": 0.4, "ref_hz": [1000.0, 13000.0]}
+    shape = lambda g: 4 * np.exp(-0.5 * (np.log2(g / 6000) / 0.2) ** 2)
+    fits = {}
+    for e, g, off in (("L", log_grid(850, 15000), 0.0), ("R", log_grid(900, 14000, 1 / 48), -shift)):
+        cov = np.diag(np.full(g.size, 0.25)) + 0.5  # a level uncertainty (the gauge) on top
+        fits[e] = SimpleNamespace(grid=g, L=shape(g) + off, cov=cov, interaural=info)
+    ears = {e: SimpleNamespace(consensus=None, anchor=None) for e in fits}
+    return SimpleNamespace(fits=fits, correction=SimpleNamespace(settings=CorrectionSettings(reference="none"),
+                                                                ears=ears))
+
+
+def test_contour_levels_carry_the_channel_balance():
+    from flatiron.export.contour import relative_contour
+    from flatiron.model.grid import interp_matrix, log_grid
+
+    for c_db, want in ((1.5, 1.5), (None, 0.0)):
+        k = relative_contour(_contour_fit(c_db))
+        f = k.freq
+        assert f[0] == pytest.approx(900) and f[-1] == pytest.approx(14000)  # the range both ears measured
+        assert np.all(np.diff(f) > 0) and f.size > 100  # both grids' points, merged
+        m = interp_matrix(f, log_grid(1000, 13000)).mean(axis=0)
+        assert m @ k.D["L"] - m @ k.D["R"] == pytest.approx(want, abs=0.02)  # c_p, not the fit's gauge
+        w = np.gradient(np.log2(f))
+        assert w @ (k.D["L"] + k.D["R"]) == pytest.approx(0, abs=1e-9)  # the common level removed
+        shape = 4 * np.exp(-0.5 * (np.log2(f / 6000) / 0.2) ** 2)
+        assert np.ptp(k.D["L"] - shape) < 0.05  # the curve itself, unbent
+        # The gauge's level uncertainty is gone once each ear is centred: what's left is the shape's.
+        assert np.all(k.sd["L"] < 0.55) and np.all(k.sd["L"] > 0.3)
+
+
+def test_contour_toml_round_trips(tmp_path):
+    import tomllib
+    from datetime import datetime
+
+    from flatiron.export import tincan
+    from flatiron.export.contour import relative_contour
+
+    k = relative_contour(_contour_fit(0.8))
+    text = tincan.write_contour(k, "HD 600 Flatiron 2026-12-01 09:30", "default/hd-600", "diffuse",
+                                datetime(2026, 12, 1, 9, 30))
+    out = tmp_path / "c.toml"
+    tincan.save(out, text)
+    assert [p.name for p in tmp_path.iterdir()] == ["c.toml"]  # no temporary file left behind
+    doc = tomllib.loads(out.read_text())
+    assert doc["format"] == 1 and doc["name"] == "HD 600 Flatiron 2026-12-01 09:30"
+    assert np.allclose(doc["frequency"], k.freq, atol=0.005)
+    for key, e in (("left", "L"), ("right", "R")):
+        assert np.allclose(doc[key], k.D[e], atol=5e-4) and np.allclose(doc[f"{key}_sd"], k.sd[e], atol=5e-4)
+    assert doc["flatiron"] == {"profile": "default/hd-600", "reference": "diffuse",
+                               "exported": datetime(2026, 12, 1, 9, 30)}
+    k.D["L"][3] = np.nan
+    with pytest.raises(ValueError):
+        tincan.write_contour(k, "x", "p", "diffuse", datetime.now())
+
+
+def test_contour_export_cli(tmp_path, monkeypatch, capsys):
+    import flatiron.cli as cli
+    from flatiron.cli import main
+    from flatiron.session.store import Profile
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    Profile.open("HD 600")
+    monkeypatch.setattr(cli, "_current", lambda prof: _contour_fit(1.2))
+    assert main(["export", "-t", "apo", "--contour"]) == 1  # TinCan only
+    assert main(["export", "-t", "tincan", "--contour", "--preamp", "0"]) == 1
+    assert main(["export", "-t", "tincan", "--contour", "--merge", "x.txt"]) == 1
+    capsys.readouterr()
+    assert main(["export", "-t", "tincan", "--contour"]) == 1  # no contours folder: say so, don't create it
+    assert "start TinCan once" in capsys.readouterr().out
+    contours = tmp_path / "data" / "tincan" / "contours"
+    contours.mkdir(parents=True)
+    assert main(["export", "-t", "tincan", "--contour"]) == 0
+    (out,) = contours.glob("hd-600-flatiron-*.toml")
+    assert "+1.2 ± 0.4 dB" in capsys.readouterr().out
+    assert main(["export", "-t", "tincan", "--contour", "-o", "mine"]) == 0 and (tmp_path / "mine.toml").exists()
