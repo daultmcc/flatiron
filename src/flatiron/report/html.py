@@ -150,7 +150,7 @@ def reference_notes(pf: ProfileFit, kept: bool = False) -> list[str]:
     """A consensus's values and caveats; kept: also the share kept at a few
     frequencies (the HTML page draws it instead)."""
     st = pf.correction.settings
-    out = []
+    out = list(pf.threshold_notes)
     if st.speakers:
         c = next(iter(pf.correction.ears.values())).consensus
         out.append(f"Speaker colouration: {c.colour_db:.2f} dB ({c.colour_how})")
@@ -284,10 +284,6 @@ def count_lines(profile: Profile, pf: ProfileFit, speaker: bool) -> list[str]:
     return out
 
 
-NO_GAP_NOTE = ("Warning: threshold fit on, but no profile has 150 threshold trials yet, so there's no estimate of "
-               "your loudness-threshold gap: {what}.")
-
-
 def unanchored_broad_warning(st) -> str | None:
     """A consensus or speaker reference taking its broad shape from a built-in
     contour without the threshold fit."""
@@ -301,12 +297,6 @@ def top_notes(pf: ProfileFit, speaker: bool, balance: bool = True) -> list[str]:
     """balance: include the channel-balance line (the HTML page has it in its Loudness contour section instead)."""
     st = pf.correction.settings
     out = ["Speaker profile: evidence about your ears, so no correction."] if speaker else []
-    if not speaker and pf.anchor_missing():
-        if st.listed:
-            if st.reference_broad in BROAD_FIELD:
-                out.append(NO_GAP_NOTE.format(what=f"the {st.reference_broad} broad shape isn't anchored at threshold"))
-        elif st.reference in ANCHORED_TEXT:
-            out.append(NO_GAP_NOTE.format(what=f"the {st.reference} reference isn't anchored at threshold"))
     w = None if speaker else unanchored_broad_warning(st)
     if w:
         out.append(w)

@@ -120,7 +120,7 @@ def test_from_sessions(tmp_path, monkeypatch):
     forced = pinned_fits(prof, raw, force=True)
     np.testing.assert_allclose(forced["L"].L, raw["L"].L - Anchor.of(pf.gap, "hp").curve(raw["L"].grid))
     set_profile_settings(prof, replace(profile_settings(prof), threshold_fit=True))
-    assert pf.gap is not None and not pf.anchor_missing()
+    assert pf.gap is not None and pf.threshold_notes == []  # it has threshold sessions
     ec, a = pf.correction.ears["L"], Anchor.of(pf.gap, "hp")
     G = a.curve(ec.grid)
     # The gap is shown as part of the measured response, not the reference: L − E is the anchored one.
@@ -139,6 +139,22 @@ def test_from_sessions(tmp_path, monkeypatch):
     from flatiron.report.plots import reference_figure
 
     assert x.broad_source == "diffuse" and reference_figure(pf.correction.ears["L"])[:4] == b"\x89PNG"
+    # At threshold, each headphone enters a consensus less its own δ, and the
+    # profile using it adds its own back.
+    from flatiron.fit.consensus import SPLIT_OCT, local_linear_smoother
+    from flatiron.fit.pipeline import consensus_references
+    from flatiron.fit.run import split_consensuses
+
+    st = replace(profile_settings(prof), reference_broad="measured")
+    gaps = [replace(pf.gap, profiles={"hp": {"delta": d}}) for d in ([0.0, 0.0], [3.0, 0.0])]
+    (s0, k0, _), (s3, k3, _) = (split_consensuses(root, [prof], st, gap=g) for g in gaps)
+    assert k0 != k3
+    b0, b3 = s0["L"].broad, s3["L"].broad
+    S = local_linear_smoother(s0["L"].grid, SPLIT_OCT, np.gradient(np.log2(s0["L"].grid)))
+    want = -S @ (low_hats(s0["L"].grid) @ np.array([3.0, 0.0]))
+    assert centre(b3.m - b0.m) == pytest.approx(centre(want), abs=0.3)
+    e0, e3 = (consensus_references(sp, st, "", anchor=Anchor.of(g, "hp"))["L"] for sp, g in zip((s0, s3), gaps))
+    assert centre(e3.m - e0.m) == pytest.approx(np.zeros(e0.m.size), abs=0.3)
 
 
 def test_anchored_references_follow_the_gap():
@@ -156,6 +172,8 @@ def test_anchored_references_follow_the_gap():
 
 def test_config_rules_for_the_threshold_fit(tmp_path, monkeypatch, capsys):
     from flatiron.cli import main
+    from flatiron.fit import gap as gap_mod
+    from flatiron.fit.gap import ListenerGap
     from flatiron.fit.run import profile_settings
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
@@ -165,13 +183,26 @@ def test_config_rules_for_the_threshold_fit(tmp_path, monkeypatch, capsys):
     # A built-in broad shape doesn't need the threshold fit, but is warned about without it.
     assert main(["config", "hp", "--reference-broad", "diffuse"]) in (0, None)
     assert "broad shape is the diffuse field at 60 phon" in capsys.readouterr().out
+    # No gap: the profile has no threshold version, whatever the reference.
+    assert main(["config", "hp", "--threshold-fit"]) == 1
+    assert "needs your loudness-threshold gap" in capsys.readouterr().out
+    assert not profile_settings(prof).threshold_fit
+    fake = ListenerGap(list(KNOTS_HZ), [0.0] * 5, np.eye(5).tolist(), 1.0)
+    monkeypatch.setattr(gap_mod, "listener_gap", lambda root, on_fit=None: fake)
     assert main(["config", "hp", "--threshold-fit"]) in (0, None)
     out = capsys.readouterr().out
-    assert "there's no estimate of your loudness-threshold gap" in out  # no threshold sessions
-    assert "60 phon" not in out
+    assert "hp has no threshold sessions" in out and "60 phon" not in out
+    other = Profile.open("other", root=current_listener().root)
+    assert main(["config", "hp", "-r", "consensus:hp,other"]) in (0, None)
+    assert "other in the consensus has no threshold sessions" in capsys.readouterr().out
     assert main(["config", "hp", "--no-threshold-fit"]) in (0, None)
     assert "broad shape is the diffuse field at 60 phon" in capsys.readouterr().out
     assert profile_settings(prof).reference_broad == "diffuse"
+    # A speaker reference has no threshold version yet.
+    other.update(kind="speaker", channel="L")
+    assert main(["config", "hp", "-r", "speaker:other"]) in (0, None)
+    assert main(["config", "hp", "--threshold-fit"]) == 1
+    assert "speaker reference has no threshold version" in capsys.readouterr().out
     main(["config", "hp", "-r", "diffuse", "--threshold-fit"])
     capsys.readouterr()
     main(["config", "hp"])

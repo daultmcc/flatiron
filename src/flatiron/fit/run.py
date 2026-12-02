@@ -216,9 +216,9 @@ def _pitch_bias(root: Path, noise: dict[str, Noise], sets: dict[str, list], on_f
 BALANCE: BalancePrior | None = BalancePrior()
 
 
-def balance_prior(profile: Profile) -> BalancePrior | None:
+def balance_prior(profile: Profile, settings: CorrectionSettings | None = None) -> BalancePrior | None:
     """The profile's balance prior: the default's SDs times its setting (0: none)."""
-    scale = profile_settings(profile).balance
+    scale = (settings or profile_settings(profile)).balance
     if BALANCE is None or scale == 0:
         return None
     return replace(BALANCE, lo_db=BALANCE.lo_db * scale, hi_db=BALANCE.hi_db * scale)
@@ -289,13 +289,10 @@ class ProfileFit:
     sessions: list[Session]
     session_ids: dict[str, list[str]]  # per ear: the session behind each group of the fit
     pooled: list[str] = field(default_factory=list)  # labels of other profiles whose trials are included
-    # With the threshold fit on: the listener's loudness-threshold gap (None
-    # when no profile has enough threshold trials: the references aren't anchored).
+    # With the threshold fit on: the listener's loudness-threshold gap.
     gap: object = None
-
-    def anchor_missing(self) -> bool:
-        """The threshold fit is on, but there's no gap to anchor the reference with."""
-        return self.correction.settings.threshold_fit and self.gap is None
+    # With the threshold fit on: what has no threshold data of its own (threshold_check).
+    threshold_notes: list[str] = field(default_factory=list)
 
     def summary(self) -> dict:
         """JSON-able: what export, audition and verify work from."""
@@ -435,14 +432,15 @@ def select_sessions(profile: Profile, selection: list[str] | None) -> list[Sessi
 
 def perceptual_fits(profile: Profile, session_ids: list[str] | None = None,
                     on_fit: Callable[[], None] | None = None,
-                    thresholds: bool | None = None) -> tuple[dict[str, ProbitFit], dict[str, str], list[Session]]:
+                    thresholds: bool | None = None,
+                    settings: CorrectionSettings | None = None) -> tuple[dict[str, ProbitFit], dict[str, str], list[Session]]:
     """Per ear, the profile's cached perceptual fit and what it's keyed on. It
     depends only on the trials (its sessions and pooling) and the listener's
-    noise, not on the settings. With the balance prior on (the profile's
-    `balance` setting), the two ears' curves are fitted together, each with
-    the seating spread of its own fit. A consensus member uses its
-    own setting. thresholds: use the threshold sessions (None: as the
-    `threshold_fit` setting says; False: the loudness-only fit)."""
+    noise, and on the settings `balance`, `cross_ear_fit` and `threshold_fit`
+    (the profile's own unless `settings` is given). With the balance prior on,
+    the two ears' curves are fitted together, each with the seating spread of
+    its own fit. thresholds: use the threshold sessions (None: as the
+    `threshold_fit` setting says)."""
     sessions = select_sessions(profile, session_ids)
     trials, grids = profile.history(sessions)
     for e in EARS:
@@ -458,9 +456,9 @@ def perceptual_fits(profile: Profile, session_ids: list[str] | None = None,
             on_fit = None
         fits[e] = cached_fit(profile, trials[e], grid, noise[e], priors)
         keys[e] = fit_key(trials[e], grid, noise[e], priors)
-    balance = balance_prior(profile)
+    st = settings or profile_settings(profile)
+    balance = balance_prior(profile, st)
     interaural = None
-    st = profile_settings(profile)
     use_thr = st.threshold_fit if thresholds is None else thresholds
     if profile.kind != "speaker" and (st.cross_ear_fit or use_thr):
         from flatiron.fit.interaural import empty_rows, listener_bias, profile_extra, profile_rows, threshold_rows
@@ -507,11 +505,14 @@ def _prune_consensus(root: Path, cap: int = CONSENSUS_CACHE_CAP) -> None:
         p.unlink(missing_ok=True)
 
 
-def _consensus_key(ear: str, member_keys: dict[str, str], speaker_keys: dict[str, str] | None = None) -> str:
-    """The members and each one's fit: a split consensus depends on nothing
-    else, so every profile using the same list shares it."""
+def _consensus_key(ear: str, member_keys: dict[str, str], speaker_keys: dict[str, str] | None = None,
+                   deltas: dict[str, list] | None = None) -> str:
+    """The members, each one's fit, and at threshold each headphone's δ: a split
+    consensus depends on nothing else, so every profile using the same list shares it."""
     parts = {"version": MODEL_VERSION, "ear": ear, "members": sorted(member_keys.items()),
              "speakers": sorted((speaker_keys or {}).items())}
+    if deltas is not None:
+        parts["deltas"] = sorted(deltas.items())
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
 
 
@@ -579,28 +580,33 @@ def ear_speakers(profile: Profile, st: CorrectionSettings, on_fit: Callable[[], 
     return {e: speaker_reference(srcs, colour, broad, name, st.f_lo, st.f_hi, how) for e, srcs in per_ear.items()}
 
 
-def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, ProbitFit],
-                  own_keys: dict[str, str], on_fit: Callable[[], None] | None = None,
-                  anchor=None) -> dict[str, EarConsensus]:
-    """Per ear, the consensus of the listed profiles as this profile's
-    reference. The split consensus is cached, one entry per set of members
-    whichever profile asks first, and a new session in any member changes its
-    fit and so the key; how much of its narrow part is kept depends on the
-    settings, and is worked out afterwards."""
-    root = profile.dir.parent.parent
+def split_consensuses(root: Path, members: list[Profile], st: CorrectionSettings,
+                      on_fit: Callable[[], None] | None = None,
+                      given: tuple[str, dict[str, ProbitFit], dict[str, str]] | None = None,
+                      gap=None) -> tuple[dict[str, SplitConsensus], str, list[str]]:
+    """Per ear, the split consensus of these members (cached; DESIGN.md,
+    "Consensus reference"), the cache key, and the headphones' slugs in the
+    order the consensus has them. Each member is fitted with `st`'s
+    threshold_fit, whatever its own setting. With it on (`gap` given), each
+    headphone enters at threshold less g (δ_m taken out; g, common to all,
+    cancels), so the caller adds its own δ back. given: (slug, fits, keys) for
+    a member whose fits are already at hand."""
     labels, fits, keys, kinds = {}, {}, {}, {}
-    for p in consensus_members(profile, st):
+    for p in members:
         labels[p.slug], kinds[p.slug] = p.read()["label"], p.kind
-        if p.slug == profile.slug:
-            fits[p.slug], keys[p.slug] = own_fits, own_keys
+        if given is not None and p.slug == given[0]:
+            fits[p.slug], keys[p.slug] = given[1], given[2]
         else:
-            fits[p.slug], keys[p.slug], _ = perceptual_fits(p, profile_session_ids(p), on_fit)
+            fits[p.slug], keys[p.slug], _ = perceptual_fits(p, profile_session_ids(p), on_fit,
+                                                            thresholds=st.threshold_fit)
     order = sorted(s for s in fits if kinds[s] in KINDS_VOTING)
     speakers = sorted(s for s in fits if kinds[s] in KINDS_GATING)
-    own = order.index(profile.slug) if profile.slug in order else None
+    deltas = None
+    if st.threshold_fit and gap is not None:
+        deltas = {s: (gap.profiles.get(s) or {}).get("delta", [0.0, 0.0]) for s in order}
     splits, used = {}, {}
     for e in EARS:
-        key = _consensus_key(e, {s: keys[s][e] for s in order}, {s: keys[s][e] for s in speakers})
+        key = _consensus_key(e, {s: keys[s][e] for s in order}, {s: keys[s][e] for s in speakers}, deltas)
         path = consensus_dir(root) / f"{key}.npz"
         if path.exists():
             sc = SplitConsensus.from_arrays(np.load(path))
@@ -610,7 +616,11 @@ def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, 
             for s, x in zip(speakers, sc.speakers):
                 x.label = labels[s]
         else:
-            src = lambda s: Source(labels[s], fits[s][e].grid, fits[s][e].L, fits[s][e].cov, kinds[s])
+            def src(s):
+                f = fits[s][e]
+                L = f.L if deltas is None or s not in deltas else f.L - gap.delta(s, f.grid)
+                return Source(labels[s], f.grid, L, f.cov, kinds[s])
+
             sc = split_consensus([src(s) for s in order], [src(s) for s in speakers])
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.stem + ".tmp.npz")
@@ -619,10 +629,24 @@ def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, 
             _prune_consensus(root)
         splits[e] = sc
         used[e] = key
+    return splits, "+".join(used[e] for e in EARS), order
+
+
+def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, ProbitFit],
+                  own_keys: dict[str, str], on_fit: Callable[[], None] | None = None,
+                  anchor=None, gap=None) -> dict[str, EarConsensus]:
+    """Per ear, the consensus of the listed profiles as this profile's
+    reference. The split consensus is cached, one entry per set of members
+    whichever profile asks first, and a new session in any member changes its
+    fit and so the key; how much of its narrow part is kept depends on the
+    settings, and is worked out afterwards."""
+    splits, key, order = split_consensuses(profile.dir.parent.parent, consensus_members(profile, st), st, on_fit,
+                                           (profile.slug, own_fits, own_keys), gap)
     (profile.dir / "cache").mkdir(parents=True, exist_ok=True)
-    (profile.dir / "cache" / "consensus.json").write_text(json.dumps(used))
-    return consensus_references(splits, st, "+".join(used[e] for e in EARS), own,
-                                None if own is None else {e: own_fits[e].grid for e in EARS}, anchor)
+    (profile.dir / "cache" / "consensus.json").write_text(json.dumps(dict(zip(EARS, key.split("+")))))
+    own = order.index(profile.slug) if profile.slug in order else None
+    return consensus_references(splits, st, key, own, None if own is None else {e: own_fits[e].grid for e in EARS},
+                                anchor)
 
 
 def pinned_fits(profile: Profile, fits: dict[str, ProbitFit], force: bool = False) -> dict[str, ProbitFit]:
@@ -643,27 +667,65 @@ def pinned_fits(profile: Profile, fits: dict[str, ProbitFit], force: bool = Fals
     return {e: replace(f, L=f.L - a.curve(f.grid), cov=f.cov + a.cov_on(f.grid)) for e, f in fits.items()}
 
 
+NO_GAP = ("--threshold-fit needs your loudness-threshold gap, and no profile has 150 threshold trials yet "
+          "(flatiron measure --threshold).")
+
+
+def has_threshold_data(profile: Profile) -> bool:
+    return any(s.live() for s in profile.threshold_sessions())
+
+
+def threshold_check(profile: Profile, st: CorrectionSettings, on_fit: Callable[[], None] | None = None):
+    """With the threshold fit on: the listener's gap, and warnings about what
+    has no threshold data of its own (DESIGN.md, "Threshold-anchored
+    reference"). Every reference has a comparison and a threshold version;
+    ValueError where the threshold one doesn't exist (no gap, or a speaker
+    reference). (None, []) with it off, or for a speaker profile."""
+    if not st.threshold_fit or profile.kind == "speaker":
+        return None, []
+    if st.speakers:
+        raise ValueError("A speaker reference has no threshold version yet, so it can't be used with "
+                         "--threshold-fit.")
+    from flatiron.fit.gap import listener_gap
+
+    gap = listener_gap(profile.dir.parent.parent, on_fit)
+    if gap is None:
+        raise ValueError(NO_GAP)
+    out = []
+    if not has_threshold_data(profile):
+        out.append(f"Warning: {profile.read()['label']} has no threshold sessions, so its contour at threshold is "
+                   "its loudness contour less your loudness-threshold gap alone (flatiron measure --threshold).")
+    bare = [p.read()["label"] for p in consensus_members(profile, st)
+            if p.kind in KINDS_VOTING and p.slug != profile.slug and not has_threshold_data(p)]
+    if bare:
+        one = len(bare) == 1
+        out.append(f"Warning: {', '.join(bare)} in the consensus {'has' if one else 'have'} no threshold sessions, "
+                   f"so {'it enters' if one else 'they enter'} at threshold as {'its' if one else 'their'} loudness "
+                   f"contour{'' if one else 's'} less your loudness-threshold gap alone.")
+    return gap, out
+
+
 def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSettings(),
                 session_ids: list[str] | None = None,
                 fixed: dict[str, list[PeakingFilter]] | None = None,
                 on_fit: Callable[[], None] | None = None) -> ProfileFit:
     """on_fit is called once if a perceptual fit isn't cached and has to be
-    computed (it takes a few seconds)."""
-    fits, keys, sessions = perceptual_fits(profile, session_ids, on_fit)
+    computed (it takes a few seconds). ValueError if the threshold fit is on
+    and the reference has no threshold version (threshold_check)."""
+    gap, notes = threshold_check(profile, settings, on_fit)
+    fits, keys, sessions = perceptual_fits(profile, session_ids, on_fit, settings=settings)
     if profile.kind == "speaker":  # positions are meant to differ: no seating step
         settings = replace(settings, consistency=False)
-    gap, anchor = None, None
-    if settings.threshold_fit and profile.kind != "speaker":
-        from flatiron.fit.gap import listener_gap
+    anchor = None
+    if gap is not None:
         from flatiron.fit.reference import Anchor
 
-        gap = listener_gap(profile.dir.parent.parent, on_fit)
-        anchor = Anchor.of(gap, profile.slug) if gap is not None else None
-    consensus = (ear_consensus(profile, settings, fits, keys, on_fit, anchor) if settings.consensus else
+        anchor = Anchor.of(gap, profile.slug)
+    consensus = (ear_consensus(profile, settings, fits, keys, on_fit, anchor, gap) if settings.consensus else
                  ear_speakers(profile, settings, on_fit, anchor) if settings.speakers else None)
     corr = correct(fits, settings, fixed, consensus, anchor)
     return ProfileFit(corr, fits, sessions, {e: f.groups for e, f in fits.items()},
-                      [p.read()["label"] for p in pooled_profiles(profile)], gap)
+                      [p.read()["label"] for p in pooled_profiles(profile)], gap, notes)
 
 
 def current_fit(profile: Profile, on_fit: Callable[[], None] | None = None) -> ProfileFit:

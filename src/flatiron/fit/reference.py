@@ -77,6 +77,12 @@ class Anchor:
 
         return hats(freqs, self.knots_hz) @ np.asarray(self.g) + low_hats(freqs) @ np.asarray(self.delta)
 
+    def delta_on(self, freqs) -> np.ndarray:
+        """δ alone: the profile's own low-frequency departure."""
+        from flatiron.fit.gap import low_hats
+
+        return low_hats(freqs) @ np.asarray(self.delta)
+
     def cov_on(self, freqs) -> np.ndarray:
         """Cov of g on the grid (δ's own error is left out, as small next to it)."""
         return self.cross_on(freqs, freqs)

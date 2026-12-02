@@ -732,10 +732,17 @@ def consensus_references(splits: dict[str, SplitConsensus], settings: Correction
                 window_oct=settings.speaker_window_oct, colour_db=settings.speaker_colour_db,
                 gain_sd=settings.consensus_gain_sd, f_lo=settings.f_lo, f_hi=settings.f_hi)
     name = settings.reference_broad
-    return {e: ear_reference(sc, sh.ears[e], key, None if own is None else own_grids[e], own, sh,
-                             None if name == "measured" else builtin_broad(sc.grid, name, settings.phon, anchor),
-                             name)
-            for e, sc in splits.items()}
+    out = {e: ear_reference(sc, sh.ears[e], key, None if own is None else own_grids[e], own, sh,
+                            None if name == "measured" else builtin_broad(sc.grid, name, settings.phon, anchor),
+                            name)
+           for e, sc in splits.items()}
+    if anchor is not None and name == "measured":
+        # The headphones entered less their own δ (fit.run.split_consensuses):
+        # this profile's goes back on, so L − E compares the two at threshold.
+        for x in out.values():
+            d = anchor.delta_on(x.grid)
+            x.m, x.broad = x.m + d, x.broad + d
+    return out
 
 
 def smooth_log(freqs, values, fwhm_oct, weights) -> np.ndarray:

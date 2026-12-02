@@ -1352,26 +1352,6 @@ def _show_listener(x):
 
 
 ANCHORED = ("diffuse", "free")  # the references the threshold fit anchors (fit/reference.py)
-NO_GAP = ("No profile has 150 threshold trials yet, so there's no estimate of your loudness-threshold gap: "
-          "{what} (measure --threshold).")
-
-
-def _anchor_notes(prof, st) -> list[str]:
-    """What --threshold-fit does with these settings, when it can't do all of it."""
-    from flatiron.fit.gap import listener_gap
-
-    out = []
-    if st.listed:
-        if st.reference_broad in ANCHORED and listener_gap(prof.dir.parent.parent) is None:
-            out.append("Warning: " + NO_GAP.format(what=f"the {st.reference_broad} broad shape isn't anchored at "
-                                                        "threshold"))
-    elif st.reference not in ANCHORED:
-        out.append(f"Note: the {st.reference!r} reference isn't anchored at threshold (only diffuse and free are).")
-    elif listener_gap(prof.dir.parent.parent) is None:
-        out.append("Warning: " + NO_GAP.format(what=f"the {st.reference} reference isn't anchored at threshold"))
-    return out
-
-
 def cmd_config(args):
     """Profile settings, or, given only listener settings, the listener's."""
     reset = None
@@ -1559,6 +1539,15 @@ def _config_profile(args, reset):
         except ValueError as e:
             print(f"{e} (nothing changed)")
             return 1
+    threshold_notes = []
+    if changes.keys() & {"threshold_fit", "reference"}:
+        from flatiron.fit.run import threshold_check
+
+        try:
+            threshold_notes = threshold_check(prof, new)[1]
+        except ValueError as e:
+            print(f"{e} (nothing changed)")
+            return 1
     # The measured range first: a correction range left at its default follows it.
     if own != prof.measured_override:
         prof.update(measured=own or None)
@@ -1590,9 +1579,8 @@ def _config_profile(args, reset):
         w = unanchored_broad_warning(new)
         if w:
             print(w)
-    if new.threshold_fit and (changes.keys() & {"threshold_fit", "reference", "reference_broad"}):
-        for w in _anchor_notes(prof, new):
-            print(w)
+    for w in threshold_notes:
+        print(w)
     if selection is not None:
         pool, used = selection
         prof.update(pool=pool or None, sessions_used=used)
