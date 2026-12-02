@@ -577,7 +577,8 @@ def speaker_references(members: list[Profile], st: CorrectionSettings, on_fit: C
                        fit_settings: CorrectionSettings | None = None) -> dict[str, EarConsensus]:
     """Per ear, the speaker reference (DESIGN.md, "Speaker reference"): the
     speakers' loudness contours, from their own sessions. It has no threshold
-    version. fit_settings: in place of each speaker's own (`compare`)."""
+    version. fit_settings: in place of each speaker's own (the profile using
+    it's, or `compare`'s)."""
     from flatiron.fit.consensus import builtin_broad, speaker_colour, speaker_reference
 
     fits = [(p.slug, perceptual_fits(p, profile_session_ids(p), on_fit, settings=fit_settings)[0]) for p in members]
@@ -599,11 +600,11 @@ def split_consensuses(root: Path, members: list[Profile], st: CorrectionSettings
     """Per ear, the split consensus of these members (cached; DESIGN.md,
     "Consensus reference"), the cache key, and the headphones' slugs in the
     order the consensus has them. Each member is fitted with `st`'s
-    threshold_fit, whatever its own setting. With it on (`gap` given), each
+    threshold_fit, whatever its own setting, and fit_settings' balance and
+    cross-ear fit (the profile using it's, or `compare`'s). With it on (`gap` given), each
     headphone enters at threshold less g (δ_m taken out; g, common to all,
     cancels), so the caller adds its own δ back. given: (slug, fits, keys) for
-    a member whose fits are already at hand. fit_settings: the members' other
-    fit settings (balance, cross-ear fit) in place of their own (`compare`)."""
+    a member whose fits are already at hand."""
     labels, fits, keys, kinds = {}, {}, {}, {}
     for p in members:
         labels[p.slug], kinds[p.slug] = p.read()["label"], p.kind
@@ -654,7 +655,7 @@ def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, 
     fit and so the key; how much of its narrow part is kept depends on the
     settings, and is worked out afterwards."""
     splits, key, order = split_consensuses(profile.dir.parent.parent, consensus_members(profile, st), st, on_fit,
-                                           (profile.slug, own_fits, own_keys), gap)
+                                           (profile.slug, own_fits, own_keys), gap, fit_settings=st)
     (profile.dir / "cache").mkdir(parents=True, exist_ok=True)
     (profile.dir / "cache" / "consensus.json").write_text(json.dumps(dict(zip(EARS, key.split("+")))))
     own = order.index(profile.slug) if profile.slug in order else None
@@ -760,7 +761,7 @@ def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSetti
 
         anchor = Anchor.of(gap, profile.slug)
     consensus = (ear_consensus(profile, settings, fits, keys, on_fit, anchor, gap) if settings.consensus else
-                 speaker_references(speaker_members(profile, settings), settings, on_fit) if settings.speakers
+                 speaker_references(speaker_members(profile, settings), settings, on_fit, settings) if settings.speakers
                  else None)
     corr = correct(fits, settings, fixed, consensus, anchor)
     return ProfileFit(corr, fits, sessions, {e: f.groups for e, f in fits.items()},

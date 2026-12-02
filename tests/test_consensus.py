@@ -695,6 +695,13 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     assert main(["config", "One", "--reset", "baseline"]) == 0
     # The consensus options only mean something with a consensus.
     assert main(["config", "Two", "--coupling", "2"]) == 1
+    # Members are fitted with the corrected profile's balance and cross-ear fit, not their own.
+    key = current_fit(one).correction.ears["L"].consensus.key
+    assert main(["config", "Two", "--balance", "0", "--no-cross-ear-fit"]) == 0
+    assert current_fit(one).correction.ears["L"].consensus.key == key
+    assert main(["config", "One", "--balance", "0"]) == 0
+    assert current_fit(one).correction.ears["L"].consensus.key != key
+    assert main(["config", "One", "--reset", "balance"]) == 0 and main(["config", "Two", "--reset", "all"]) == 0
 
     # Pooling and a consensus don't mix.
     capsys.readouterr()
