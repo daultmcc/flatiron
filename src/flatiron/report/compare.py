@@ -62,8 +62,8 @@ def ear_figure(c: EarComparison, members: list[Member], theme: str) -> bytes:
                 label=label)
     ax.set_title("Loudness contours", color=t["ink"], fontsize=10, loc="left")
     ax.fill_between([], [], [], color=t["muted"], alpha=t["band"], linewidth=0, label="±1 SD")
-    ax.legend(loc="upper right", fontsize=8, frameon=False, labelcolor=t["ink2"],
-              ncol=min(len(members) + len(c.references) + 1, 5))
+    # Lower left, where the contours are seldom (references' labels can be long).
+    ax.legend(loc="lower left", fontsize=8, frameon=False, labelcolor=t["ink2"], ncol=2)
 
     # The broad parts at the same level as the curves above (same offsets and shift).
     for ax, parts, title, lift in ((axes[1], c.broad, "Broad parts", shift), (axes[3], c.narrow, "Narrow parts", 0.0)):
@@ -111,21 +111,23 @@ def _uncounted(c: EarComparison, members: list[Member]) -> list[Member]:
     return [m for m in members if not c.counted[m.label]]
 
 
-def print_comparison(comparisons: dict[str, EarComparison], members: list[Member]) -> None:
+def print_comparison(comparisons: dict[str, EarComparison], members: list[Member], notes=()) -> None:
     c = next(iter(comparisons.values()))
     print("Comparing " + ", ".join(m.label + ("" if c.counted[m.label] else f" ({m.kind}, not counted)")
                                    for m in members))
     if c.fallback:
         print("Fewer than two headphones, so every profile counts.")
     if c.references:
-        print("Drawn beside them: " + ", ".join(c.references))
+        print("Drawn beside them: " + "; ".join(c.references))
+    for n in notes:
+        print(n)
     for e, c in comparisons.items():
         print(f"\n{EAR_NAMES.get(e, e)} ear\n  {_spread(c)}\n"
               f"  Broad tonal disagreements (> {c.broad_spread_db:g} dB): {_ranges(c, c.differ_broad)}\n"
               f"  Narrow feature disagreements: {_ranges(c, c.differ_narrow)}")
 
 
-def write_comparison(path: Path, comparisons: dict[str, EarComparison], members: list[Member]) -> Path:
+def write_comparison(path: Path, comparisons: dict[str, EarComparison], members: list[Member], notes=()) -> Path:
     from flatiron.report.html import CSS, _columns, _png
 
     names = ", ".join(m.label for m in members)
@@ -138,8 +140,9 @@ def write_comparison(path: Path, comparisons: dict[str, EarComparison], members:
     if first.fallback:
         out.append('<p class="meta">Fewer than two headphones, so every profile counts.</p>')
     if first.references:
-        out.append(f'<p class="meta">Dotted: {html.escape(", ".join(first.references))}, aligned with the '
+        out.append(f'<p class="meta">Dotted: {html.escape("; ".join(first.references))}, aligned with the '
                    "profiles' median; the contours aren't measured against it.</p>")
+    out += [f'<p class="meta">{html.escape(n)}</p>' for n in notes]
     cols = []
     for e, c in comparisons.items():
         light = _png(ear_figure(c, members, "light"))

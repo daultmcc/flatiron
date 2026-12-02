@@ -1,8 +1,7 @@
 """Comparing profiles (DESIGN.md, "Comparing profiles"): their raw curves and their
 broad and narrow parts against each other, and where they differ most. No reference is
-subtracted and no consensus is formed: what a consensus reference keeps depends
-on a profile's settings, so `report` shows it instead. References can be drawn
-beside the curves (`compare -r`), aligned with them.
+subtracted. References, consensuses among them, can be drawn beside the curves
+(`compare -r`), aligned with them.
 """
 
 from collections.abc import Callable
@@ -88,11 +87,11 @@ def align(counted: list[Source], others: list[Source], common: np.ndarray) -> di
 
 def compare_ear(ear: str, members: list[Member], counted_kinds=KINDS_VOTING,
                 broad_spread_db: float | None = None,
-                references: dict[str, Callable[[np.ndarray], np.ndarray]] | None = None) -> EarComparison:
+                references: dict[str, Callable[[str, np.ndarray], np.ndarray]] | None = None) -> EarComparison:
     """Every profile's curve aligned with the others, its narrow part, and where
     they differ. Profiles of kinds outside counted_kinds are aligned against the
     rest without counting toward anything, unless fewer than two would count:
-    then all of them do. references: label -> E(freqs), each aligned against
+    then all of them do. references: label -> E(ear, freqs), each aligned against
     the counted profiles' median the way an uncounted profile is."""
     if len(members) < 2:
         raise ValueError("comparing needs at least two profiles")
@@ -125,7 +124,7 @@ def compare_ear(ear: str, members: list[Member], counted_kinds=KINDS_VOTING,
         med = np.median([interp_matrix(s.grid, common) @ s.R - offsets[s.label] for s in sources], axis=0)
         w = np.gradient(np.log2(common))
         for label, E in references.items():
-            v = np.asarray(E(common), float)
+            v = np.asarray(E(ear, common), float)
             refs[label] = v - weighted_median(v - med, w)
     return EarComparison(ear, common, estimate_tau_hp(aligned, common), offsets, narrow,
                          {m.label: m.label in names for m in members}, spread > broad_spread_db,

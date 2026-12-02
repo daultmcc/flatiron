@@ -60,7 +60,7 @@ If the `--sweep` flag is present, before the sessions a tone sweep will be playe
 
 ### Reports
 
-`flatiron report <PROFILE>` opens an HTML page showing the measured loudness contour, planned corrections, and more for the specified profile. `flatiron compare <PROFILE1> <PROFILE2> ...` shows the loudness contours of multiple profiles overlaid. `compare -r <REFERENCE>[,...]` draws reference contours alongside them, and `compare --threshold-fit` compares the threshold-referred contours instead. The `--no-html/-H` flag on either command suppresses the detailed report and prints only the simplified summary to the command line.
+`flatiron report <PROFILE>` opens an HTML page showing the measured loudness contour, planned corrections, and more for the specified profile. `flatiron compare <PROFILE1> <PROFILE2> ...` shows the loudness contours of multiple profiles overlaid. `compare -r <REFERENCE>` (repeatable, and including `consensus:` references) draws reference contours alongside them, and `compare --threshold-fit` compares the threshold-referred contours instead. `compare` ignores the profiles' own settings, but takes the relevant `config` options for that run. The `--no-html/-H` flag on either command suppresses the detailed report and prints only the simplified summary to the command line.
 
 ### Configuration
 

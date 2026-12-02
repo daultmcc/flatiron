@@ -147,26 +147,30 @@ def reference_description(st, pf: ProfileFit | None = None) -> str:
 
 
 def reference_notes(pf: ProfileFit, kept: bool = False) -> list[str]:
-    """A consensus's values and caveats; kept: also the share kept at a few
+    """What has no threshold data of its own, and a consensus's or speaker
+    reference's values and caveats; kept: also the share kept at a few
     frequencies (the HTML page draws it instead)."""
-    st = pf.correction.settings
     out = list(pf.threshold_notes)
-    if st.speakers:
-        c = next(iter(pf.correction.ears.values())).consensus
+    if pf.correction.settings.listed:
+        out += consensus_notes({e: c.consensus for e, c in pf.correction.ears.items()}, kept)
+    return out
+
+
+def consensus_notes(refs: dict, kept: bool = False) -> list[str]:
+    """A consensus's or speaker reference's values and caveats, from its
+    EarConsensus per ear; kept: also the consensus's share kept at a few frequencies."""
+    out = []
+    c = next(iter(refs.values()))
+    if c.kind == "speaker":
         out.append(f"Speaker colouration: {c.colour_db:.2f} dB ({c.colour_how})")
         if len(c.members) == 1:
             out.append("Warning: with one speaker, its own colouration and the room's can't be told from your ears'.")
         elif len(c.members) == 2:
             out.append("Note: with two speakers the reference is their weighted mean, not a median.")
         return out
-    if not st.consensus:
-        return out
-    ears = pf.correction.ears
-    c = next(iter(ears.values())).consensus
     if kept:
         parts = []
-        for e, ec in ears.items():
-            x = ec.consensus
+        for e, x in refs.items():
             at = [(f, float(np.interp(np.log2(f), np.log2(x.grid), x.share.k))) for f in KEPT_AT_HZ
                   if x.grid[0] <= f <= x.grid[-1]]
             parts.append(f"{e} " + ", ".join(f"{k:.2f} @ {f / 1000:g}k" for f, k in at))

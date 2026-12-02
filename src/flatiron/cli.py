@@ -1148,7 +1148,52 @@ def _show(st, f) -> str:
     return f"{v:g}" if isinstance(v, float) else str(v)
 
 
-def _slug_list(names, what, root):
+def _fit_argument(g, f, **override):
+    """Add the FIT_OPTIONS flag for setting f to parser or group g (`config`,
+    and `compare` for the ones it takes), with override in its argparse keywords."""
+    flags, _, kw, *_ = next(o for o in FIT_OPTIONS if o[1] == f)
+    kw = dict(kw, **override)
+    if not ({"metavar", "choices", "action"} & set(kw)):
+        kw["metavar"] = _option_name(flags).upper().replace("-", "_")
+    return g.add_argument(*flags, dest=f, default=None, **kw)
+
+
+def _settings_changes(args, fields) -> dict:
+    """CorrectionSettings fields from the FIT_OPTIONS flags given among `fields`,
+    in the fields' own units."""
+    from flatiron.fit.pipeline import CorrectionSettings
+
+    changes = {}
+    for flags, f, kw, *conv in FIT_OPTIONS:
+        v = getattr(args, f, None) if f in fields else None
+        if v is None:
+            continue
+        if f == "broad_strength":
+            if v == 0:
+                changes.update(preserve_tonality=True, broad_strength=CorrectionSettings().broad_strength)
+            else:
+                changes.update(preserve_tonality=False, broad_strength=PERCENT[0](v))
+        else:
+            changes[f] = conv[0][0](v) if conv else v
+    return changes
+
+
+def _tuning_error(args, consensus: bool, consensus_speakers: bool, speaker_ref: bool) -> str | None:
+    """Why the consensus and speaker tuning flags given don't apply, if they
+    don't: consensus, consensus_speakers, speaker_ref: whether there's a
+    consensus reference, a speaker in one, a speaker reference."""
+    given = [f for f in CONSENSUS_FIELDS if getattr(args, f, None) is not None]
+    if given and speaker_ref and given == ["speaker_colour_db"]:
+        given = []  # a speaker reference takes the colouration too
+    if given and not consensus:
+        return ("--consensus-prior, --coupling, --speaker-window, --speaker-colouration and --gain-sd only apply "
+                "with a consensus reference")
+    if any(f in SPEAKER_FIELDS for f in given) and not consensus_speakers:
+        return "--speaker-window, --speaker-colouration and --gain-sd only apply with a speaker in the consensus"
+    return None
+
+
+def _slug_list(names, what, root, suffix=" (nothing changed)"):
     """Profile slugs for names, all the listener's at `root` (None after
     printing why, if one doesn't exist)."""
     from flatiron.session.store import Profile
@@ -1156,14 +1201,14 @@ def _slug_list(names, what, root):
     out = []
     for name in names:
         if "/" in name:
-            print(f"The {what} takes profiles of the same listener: {name!r} names a listener (nothing changed).")
+            print(f"The {what} takes profiles of the same listener: {name!r} names a listener{suffix}.")
             return None
         try:
             other = Profile.existing(name, root)
         except ValueError:
             other = None
         if other is None:
-            print(f"No profile {name!r} for the {what} (nothing changed). See: flatiron profiles")
+            print(f"No profile {name!r} for the {what}{suffix}. See: flatiron profiles")
             return None
         out.append(other.slug)
     return tuple(dict.fromkeys(out))
@@ -1464,18 +1509,7 @@ def _config_profile(args, reset):
                 print("Checkpoint reset: the fit chooses all its filters again.")
         return 0
 
-    changes = {}
-    for flags, f, kw, *conv in FIT_OPTIONS:
-        v = getattr(args, f)
-        if v is None:
-            continue
-        if f == "broad_strength":
-            if v == 0:
-                changes.update(preserve_tonality=True, broad_strength=CorrectionSettings().broad_strength)
-            else:
-                changes.update(preserve_tonality=False, broad_strength=PERCENT[0](v))
-        else:
-            changes[f] = conv[0][0](v) if conv else v
+    changes = _settings_changes(args, names.values())
 
     for prefix, what in ((CONSENSUS_PREFIX, "consensus"), (SPEAKER_PREFIX, "speaker reference")):
         if str(changes.get("reference", "")).startswith(prefix):
@@ -1512,16 +1546,10 @@ def _config_profile(args, reset):
     if args.smooth_oct is not None and new.method != "smooth":
         print("--smooth-width only applies with --method smooth (nothing changed).")
         return 1
-    given = [f for f in CONSENSUS_FIELDS if getattr(args, f) is not None]
-    if given and new.speakers and given == ["speaker_colour_db"]:
-        given = []  # a speaker reference takes the colouration too
-    if given and not new.consensus:
-        print("--consensus-prior, --coupling, --speaker-window, --speaker-colouration and --gain-sd only apply with a "
-              "consensus reference (nothing changed).")
-        return 1
-    if any(f in SPEAKER_FIELDS for f in given) and not _consensus_speakers(new, prof.dir.parent.parent):
-        print("--speaker-window, --speaker-colouration and --gain-sd only apply with a speaker in the consensus "
-              "(nothing changed).")
+    err = _tuning_error(args, bool(new.consensus), bool(_consensus_speakers(new, prof.dir.parent.parent)),
+                        bool(new.speakers))
+    if err:
+        print(f"{err} (nothing changed).")
         return 1
     selection = None
     if args.sessions:
@@ -1704,44 +1732,138 @@ def _correction_of(f) -> float:
     return -f.peak_db * f.weight
 
 
-def _compare_references(spec: str | None, threshold: bool) -> dict | None:
-    """compare -r: label -> E(freqs) for each named reference, at threshold with
-    --threshold-fit where there's such a version; None (after saying why) if one won't do."""
+COMPARE_FIT_OPTIONS = ("balance", "cross_ear_fit")
+COMPARE_REFERENCE_OPTIONS = ("threshold_fit", "reference_broad", "phon")
+COMPARE_OPTIONS = COMPARE_FIT_OPTIONS + COMPARE_REFERENCE_OPTIONS + CONSENSUS_FIELDS
+
+
+def _listed_root(names, what):
+    """The listener a consensus or speaker list is from, and its names with any
+    LISTENER/ taken off: a bare name is the listener's that another names, or
+    the current one's. None after printing why, if they name two listeners."""
+    from flatiron.session.store import split_name
+
+    roots, bare = set(), []
+    try:
+        for name in names:
+            if "/" in name:
+                x, n = split_name(name)
+                roots.add(x.root)
+                bare.append(n)
+            else:
+                bare.append(name)
+        if not roots:
+            roots.add(split_name(bare[0] if bare else "")[0].root)
+    except ValueError as e:
+        print(e)
+        return None
+    if len(roots) > 1:
+        print(f"A {what} takes profiles of one listener.")
+        return None
+    return roots.pop(), bare
+
+
+def _compare_references(args, st, on_fit) -> tuple[dict, list[str]] | None:
+    """compare -r: label -> E(ear, freqs) for each reference given, each in the
+    version `st.threshold_fit` picks, and notes on them; None after printing
+    why one won't do. A consensus or speaker reference takes `st` as its
+    settings, and its members' fits `st`'s balance and cross-ear fit."""
+    from dataclasses import replace
     from pathlib import Path
 
-    from flatiron.fit.reference import ANCHORED, CONSENSUS_PREFIX, read_curve_csv, reference, threshold_sensitivity
+    from flatiron.fit.reference import (ANCHORED, CONSENSUS_PREFIX, SPEAKER_PREFIX, read_curve_csv, reference,
+                                        threshold_sensitivity)
+    from flatiron.fit.run import consensus_profiles, has_threshold_data, speaker_profiles, standalone_reference
+    from flatiron.session.store import Profile
 
-    out = {}
-    names = {"diffuse": ("diffuse field, 60 phon", "diffuse-field threshold"),
-             "free": ("free field, 60 phon", "free-field threshold")}
-    for name in [x.strip() for x in (spec or "").split(",") if x.strip()]:
-        if name in ANCHORED:
-            label = names[name][threshold]
-            out[label] = ((lambda n: lambda f: threshold_sensitivity(n, f))(name) if threshold
-                          else (lambda n: lambda f: reference(n, f))(name))
-        elif name == "none" or name.startswith((CONSENSUS_PREFIX.rstrip(":"), "speaker")):
-            print(f"-r {name}: compare draws diffuse, free or a CSV file (contours are always shown "
-                  "against flat; a consensus is a profile's own, see: flatiron report; a speaker can be "
-                  "compared as one of the profiles).")
+    names = {"diffuse": "diffuse field", "free": "free field"}
+    parsed = []
+    for spec in (x.strip() for x in args.reference or []):
+        if spec in ANCHORED:
+            parsed.append((spec, None, None))
+        elif spec.startswith((CONSENSUS_PREFIX, SPEAKER_PREFIX)):
+            prefix = CONSENSUS_PREFIX if spec.startswith(CONSENSUS_PREFIX) else SPEAKER_PREFIX
+            what = "consensus" if prefix == CONSENSUS_PREFIX else "speaker reference"
+            found = _listed_root(NAMES[0](spec[len(prefix):]), what)
+            if found is None:
+                return None
+            root, listed = found
+            slugs = _slug_list(listed, what, root, suffix="")
+            if slugs is None:
+                return None
+            if not slugs:
+                print(f"-r {spec}: a {what} needs at least one profile.")
+                return None
+            try:
+                profs = (consensus_profiles if prefix == CONSENSUS_PREFIX else speaker_profiles)(root, slugs)
+            except ValueError as e:
+                print(e)
+                return None
+            parsed.append((prefix, root, profs))
+        elif spec == "none" or not spec:
+            print("-r none: the contours are always shown against flat.")
             return None
         else:
-            path = Path(name).expanduser()
+            path = Path(spec).expanduser()
             try:
                 read_curve_csv(path)
             except (OSError, ValueError) as e:
-                print(f"-r {name}: {e}")
+                print(f"-r {spec}: {e}")
                 return None
-            if threshold:
-                print(f"Note: {path.name} is drawn as given (only diffuse and free have threshold versions).")
-            out[path.stem] = (lambda p: lambda f: reference(p, f))(str(path))
-    return out
+            parsed.append(("csv", path, None))
+    consensus = [x for x in parsed if x[0] == CONSENSUS_PREFIX]
+    err = _tuning_error(args, bool(consensus), any(p.kind == "speaker" for x in consensus for p in x[2]),
+                        any(x[0] == SPEAKER_PREFIX for x in parsed))
+    if err:
+        print(f"{err}.")
+        return None
+
+    out, notes = {}, []
+    for kind, where, profs in parsed:
+        if kind in ANCHORED:
+            label = f"{names[kind]}, {'threshold' if st.threshold_fit else f'{st.phon:g} phon'}"
+            out[label] = ((lambda n: lambda e, f: threshold_sensitivity(n, f))(kind) if st.threshold_fit
+                          else (lambda n: lambda e, f: reference(n, f, st.phon))(kind))
+        elif kind == "csv":
+            out[where.stem] = (lambda p: lambda e, f: reference(p, f))(str(where))
+        else:
+            heads = [p.read()["label"] for p in profs if p.kind != "speaker"]
+            spk = [p.read()["label"] for p in profs if p.kind == "speaker"]
+            if kind == CONSENSUS_PREFIX:
+                label = f"consensus of {', '.join(heads)}" + (f", with {', '.join(spk)}" if spk else "")
+            else:
+                label = f"speaker{'s' if len(spk) > 1 else ''} {', '.join(spk)}"
+            try:
+                refs, anchor = standalone_reference(where, replace(st, reference=kind + ",".join(p.slug for p in profs)),
+                                                    on_fit, fit_settings=st)
+            except ValueError as e:
+                print(e)
+                return None
+            out[label] = (lambda refs, anchor: lambda e, f: (
+                refs[e].on(f) - (0.0 if anchor is None else anchor.curve(f))))(refs, anchor)
+            notes += [f"{label}: {n}" for n in _consensus_notes(refs)]
+            bare = [p.read()["label"] for p in profs if p.kind != "speaker" and not has_threshold_data(p)]
+            if st.threshold_fit and bare:
+                notes.append(f"Warning: {label}: no threshold sessions for {', '.join(bare)}, so "
+                             f"{'it enters' if len(bare) == 1 else 'they enter'} as {'its' if len(bare) == 1 else 'their'} "
+                             f"loudness contour{'' if len(bare) == 1 else 's'} less your loudness-threshold gap alone.")
+    return out, notes
+
+
+def _consensus_notes(refs):
+    from flatiron.report.html import consensus_notes
+
+    return consensus_notes(refs, kept=True)
 
 
 def cmd_compare(args):
+    from dataclasses import replace
+
     from flatiron import EARS as ALL_EARS
     from flatiron.fit.compare import Member
     from flatiron.fit.consensus import KINDS_VOTING
-    from flatiron.fit.run import NotEnoughTrials, perceptual_fits, profile_session_ids
+    from flatiron.fit.pipeline import CorrectionSettings
+    from flatiron.fit.run import NotEnoughTrials, has_threshold_data, perceptual_fits, pinned_fits, profile_session_ids
     from flatiron.paths import data_dir
     from flatiron.report.compare import MAX_PROFILES, compare, print_comparison, write_comparison
 
@@ -1750,6 +1872,15 @@ def cmd_compare(args):
         return 1
     if len(args.profiles) > MAX_PROFILES:
         print(f"compare takes at most {MAX_PROFILES} profiles at once.")
+        return 1
+    if args.broad_spread is not None and args.broad_spread < 0:
+        print("--broad-spread can't be negative.")
+        return 1
+    # Every profile's fit takes these settings, the defaults where none is given, whatever its own.
+    try:
+        st = replace(CorrectionSettings(), **_settings_changes(args, COMPARE_OPTIONS))
+    except ValueError as e:
+        print(e)
         return 1
     profiles = []
     for name in args.profiles:
@@ -1776,19 +1907,13 @@ def cmd_compare(args):
                   "agree more than separate measurements would.")
     ears = ALL_EARS if args.ear == "both" else (args.ear,)
     counted = tuple(KINDS_VOTING) + tuple(args.include_kind or ())
-    announce = [lambda: print("Fitting the new trials (a few seconds)...", flush=True)]
+    announce = [lambda: print("Fitting (a few seconds)...", flush=True)]
 
     def on_fit():
         if announce:
             announce.pop()()
 
-    if args.broad_spread is not None and args.broad_spread < 0:
-        print("--broad-spread can't be negative.")
-        return 1
-    refs = _compare_references(args.reference, args.threshold_fit)
-    if refs is None:
-        return 1
-    if args.threshold_fit:
+    if st.threshold_fit:
         from flatiron.fit.gap import listener_gap
 
         for root in {p.dir.parent.parent for p in profiles}:
@@ -1796,28 +1921,36 @@ def cmd_compare(args):
                 print("--threshold-fit needs your loudness-threshold gap, and no profile has 150 threshold trials "
                       f"yet{f' for listener {root.name}' if mixed else ''}.")
                 return 1
+    found = _compare_references(args, st, on_fit)
+    if found is None:
+        return 1
+    refs, notes = found
+    if st.threshold_fit:
+        bare = [name_of(p) for p in profiles if p.kind != "speaker" and not has_threshold_data(p)]
+        if bare:
+            notes.insert(0, f"Warning: no threshold sessions for {', '.join(bare)}, so "
+                            f"{'its contour' if len(bare) == 1 else 'their contours'} at threshold "
+                            f"{'is its' if len(bare) == 1 else 'are their'} loudness "
+                            f"contour{'' if len(bare) == 1 else 's'} less your loudness-threshold gap alone.")
     try:
-        from flatiron.fit.run import pinned_fits
-
-        # Loudness-only curves, or with --threshold-fit every profile's at threshold, whatever its own setting.
-        members = [Member(name_of(p), p.kind,
-                          pinned_fits(p, perceptual_fits(p, profile_session_ids(p), on_fit,
-                                                         thresholds=args.threshold_fit)[0], force=args.threshold_fit)
-                          if args.threshold_fit else perceptual_fits(p, profile_session_ids(p), on_fit,
-                                                                     thresholds=False)[0])
-                   for p in profiles]
+        # With the threshold fit, the contours at threshold (L*), less the gap.
+        members = []
+        for p in profiles:
+            fits = perceptual_fits(p, profile_session_ids(p), on_fit, settings=st)[0]
+            members.append(Member(name_of(p), p.kind, pinned_fits(p, fits, force=True) if st.threshold_fit else fits))
         comparisons = compare(members, ears, counted, args.broad_spread, refs)
     except (NotEnoughTrials, ValueError) as e:
         print(e)
         return 1
-    print_comparison(comparisons, members)
-    path = write_comparison(data_dir() / "cache" / "comparison.html", comparisons, members)
+    print_comparison(comparisons, members, notes)
+    path = write_comparison(data_dir() / "cache" / "comparison.html", comparisons, members, notes)
     print(f"report: {path}")
     if not args.no_html:
         import webbrowser
 
         webbrowser.open(path.as_uri())
     return 0
+
 
 
 def cmd_report(args):
@@ -2299,11 +2432,7 @@ def main(argv=None):
                                       "checkpoint a profile's filters")
     profile_arg(s, help="profile name (LISTENER/PROFILE when there are several listeners; default: the only "
                           "profile), or, for the listener settings, a listener (default: the only one)")
-    adders = {}
-    for flags, f, kw, *_ in FIT_OPTIONS:
-        if not ({"metavar", "choices", "action"} & set(kw)):
-            kw = dict(kw, metavar=_option_name(flags).upper().replace("-", "_"))
-        adders[f] = lambda g, flags=flags, f=f, kw=kw: g.add_argument(*flags, dest=f, default=None, **kw)
+    adders = {f: (lambda g, f=f: _fit_argument(g, f)) for _, f, *_ in FIT_OPTIONS}
     adders.update(
         sessions=lambda g: g.add_argument(
             "--sessions", metavar="ID|PROFILE[,...]",
@@ -2359,13 +2488,22 @@ def main(argv=None):
                         "with fewer than two profiles of counted kinds, all of them count)")
     s.add_argument("--broad-spread", type=float, metavar="DB",
                    help="shade where the broad parts (tonality) span more than this between profiles (default 4 dB)")
-    s.add_argument("-r", "--reference", metavar="REF[,REF...]",
-                   help="draw these beside the contours (which are still shown against flat), aligned with them: "
-                        "diffuse, free (each at 60 phon) or a CSV of freq_hz,db rows")
-    s.add_argument("--threshold-fit", action="store_true",
-                   help="compare the contours at threshold (threshold sessions in, your loudness-threshold gap out), "
-                        "for every profile whatever its own setting, and draw diffuse and free at threshold; "
-                        "otherwise each profile's comparison-only contour")
+    g = s.add_argument_group("reference (each profile's own settings are ignored: these, or the defaults)")
+    _fit_argument(g, "reference", action="append", metavar="REF",
+                  help="draw this beside the contours (which are still shown against flat), aligned with them; "
+                       "repeat for more: diffuse, free, a CSV of freq_hz,db rows, consensus:A,B,C for the consensus of "
+                       "those profiles (of one listener), or speaker:A[,B] for those speaker profiles' contours")
+    _fit_argument(g, "threshold_fit",
+                  help="compare the contours at threshold (threshold sessions in, your loudness-threshold gap out), "
+                       "and draw the references' threshold versions (default off: the comparison-only contours)")
+    for f in ("reference_broad", "phon"):
+        _fit_argument(g, f)
+    g = s.add_argument_group("perceptual model")
+    for f in COMPARE_FIT_OPTIONS:
+        _fit_argument(g, f)
+    g = s.add_argument_group("consensus and speaker reference tuning")
+    for f in CONSENSUS_FIELDS:
+        _fit_argument(g, f)
     s.set_defaults(func=cmd_compare)
 
     s = sub.add_parser("export", help="write the current fit's correction for an EQ host "

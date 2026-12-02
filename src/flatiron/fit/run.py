@@ -521,21 +521,23 @@ def shares_trials(a: Profile, b: Profile) -> bool:
     return bool(({a.slug} | set(a.read().get("pool") or [])) & ({b.slug} | set(b.read().get("pool") or [])))
 
 
-def _listed_profiles(profile: Profile, slugs, what: str, option: str,
+def _listed_profiles(root: Path, slugs, what: str, owner: Profile | None = None,
                      kinds: tuple[str, ...] = KINDS_VOTING) -> list[Profile]:
-    """The profiles listed for a consensus, checked. Profiles that
-    share trials through pooling can't be used together: pooling means the same
-    headphones measured again, and these need different ones."""
-    root = profile.dir.parent.parent
+    """The profiles listed for a consensus or speaker reference (of the
+    listener at `root`; owner: the profile using it, if any), checked.
+    Profiles that share trials through pooling can't be used together: pooling
+    means the same headphones measured again, and these need different ones."""
     out = []
     for slug in dict.fromkeys(slugs):
         p = Profile(slug, root)
         if not p.path.exists():
-            raise ValueError(f"Profile {slug!r} is in the {what} of {profile.read()['label']!r} but doesn't exist "
-                             f"any more: flatiron config {option}")
+            if owner is None:
+                raise ValueError(f"There's no profile {slug!r} for the {what}.")
+            raise ValueError(f"Profile {slug!r} is in the {what} of {owner.read()['label']!r} but doesn't exist "
+                             "any more: flatiron config -r diffuse")
         if p.kind not in kinds:
             raise ValueError(f"{p.read()['label']!r} is of kind {p.kind}, which doesn't count toward a {what}.")
-        for other in [profile, *out]:
+        for other in ([owner] if owner is not None else []) + out:
             if other.slug != slug and shares_trials(p, other):
                 raise ValueError(f"{p.read()['label']!r} and {other.read()['label']!r} share trials through pooling, "
                                  f"so they can't be used in one {what}. Pooling means the same headphones measured "
@@ -544,53 +546,64 @@ def _listed_profiles(profile: Profile, slugs, what: str, option: str,
     return out
 
 
-def consensus_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
-    """The profiles a consensus reference is built from: exactly the ones
-    listed, so this profile only if it's listed. Headphones vote; speakers
-    only gate the narrow part."""
-    out = _listed_profiles(profile, st.consensus, "consensus", "-r diffuse", KINDS_VOTING + KINDS_GATING)
+def consensus_profiles(root: Path, slugs, owner: Profile | None = None) -> list[Profile]:
+    """The profiles a consensus is built from: exactly the ones listed, so the
+    profile using it only if it's listed. Headphones vote; speakers only gate
+    the narrow part."""
+    out = _listed_profiles(root, slugs, "consensus", owner, KINDS_VOTING + KINDS_GATING)
     if out and not any(p.kind in KINDS_VOTING for p in out):
         raise ValueError("A consensus needs at least one headphone: speakers only decide how much of the "
                          "headphones' shared narrow structure is kept.")
     return out
 
 
-def speaker_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
+def speaker_profiles(root: Path, slugs, owner: Profile | None = None) -> list[Profile]:
     """The speaker profiles a speaker reference is built from."""
-    out = _listed_profiles(profile, st.speakers, "speaker reference", "-r diffuse", KINDS_GATING)
-    if any(p.slug == profile.slug for p in out):
+    out = _listed_profiles(root, slugs, "speaker reference", owner, KINDS_GATING)
+    if owner is not None and any(p.slug == owner.slug for p in out):
         raise ValueError("A speaker reference can't include the profile it's the reference for.")
     return out
 
 
-def ear_speakers(profile: Profile, st: CorrectionSettings, on_fit: Callable[[], None] | None = None,
-                 anchor=None) -> dict[str, EarConsensus]:
+def consensus_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
+    return consensus_profiles(profile.dir.parent.parent, st.consensus, profile)
+
+
+def speaker_members(profile: Profile, st: CorrectionSettings) -> list[Profile]:
+    return speaker_profiles(profile.dir.parent.parent, st.speakers, profile)
+
+
+def speaker_references(members: list[Profile], st: CorrectionSettings, on_fit: Callable[[], None] | None = None,
+                       fit_settings: CorrectionSettings | None = None) -> dict[str, EarConsensus]:
     """Per ear, the speaker reference (DESIGN.md, "Speaker reference"): the
-    listed speakers' loudness contours, from their own sessions."""
+    speakers' loudness contours, from their own sessions. It has no threshold
+    version. fit_settings: in place of each speaker's own (`compare`)."""
     from flatiron.fit.consensus import builtin_broad, speaker_colour, speaker_reference
 
-    fits = [(p.slug, perceptual_fits(p, profile_session_ids(p), on_fit)[0]) for p in speaker_members(profile, st)]
+    fits = [(p.slug, perceptual_fits(p, profile_session_ids(p), on_fit, settings=fit_settings)[0]) for p in members]
     per_ear = {e: [Source(slug, f[e].grid, f[e].L, f[e].cov, "speaker") for slug, f in fits] for e in EARS}
     colour, how = st.speaker_colour_db, "set"
     if colour is None:
         colour = speaker_colour(list(per_ear.values()), st.f_lo, st.f_hi)
         how = f"estimated from {len(fits)} speakers" if colour is not None else "the default"
     name = st.reference_broad
-    broad = None if name == "measured" else (lambda g: builtin_broad(g, name, st.phon, anchor))
+    broad = None if name == "measured" else (lambda g: builtin_broad(g, name, st.phon))
     return {e: speaker_reference(srcs, colour, broad, name, st.f_lo, st.f_hi, how) for e, srcs in per_ear.items()}
 
 
 def split_consensuses(root: Path, members: list[Profile], st: CorrectionSettings,
                       on_fit: Callable[[], None] | None = None,
                       given: tuple[str, dict[str, ProbitFit], dict[str, str]] | None = None,
-                      gap=None) -> tuple[dict[str, SplitConsensus], str, list[str]]:
+                      gap=None, fit_settings: CorrectionSettings | None = None
+                      ) -> tuple[dict[str, SplitConsensus], str, list[str]]:
     """Per ear, the split consensus of these members (cached; DESIGN.md,
     "Consensus reference"), the cache key, and the headphones' slugs in the
     order the consensus has them. Each member is fitted with `st`'s
     threshold_fit, whatever its own setting. With it on (`gap` given), each
     headphone enters at threshold less g (δ_m taken out; g, common to all,
     cancels), so the caller adds its own δ back. given: (slug, fits, keys) for
-    a member whose fits are already at hand."""
+    a member whose fits are already at hand. fit_settings: the members' other
+    fit settings (balance, cross-ear fit) in place of their own (`compare`)."""
     labels, fits, keys, kinds = {}, {}, {}, {}
     for p in members:
         labels[p.slug], kinds[p.slug] = p.read()["label"], p.kind
@@ -598,7 +611,7 @@ def split_consensuses(root: Path, members: list[Profile], st: CorrectionSettings
             fits[p.slug], keys[p.slug] = given[1], given[2]
         else:
             fits[p.slug], keys[p.slug], _ = perceptual_fits(p, profile_session_ids(p), on_fit,
-                                                            thresholds=st.threshold_fit)
+                                                            thresholds=st.threshold_fit, settings=fit_settings)
     order = sorted(s for s in fits if kinds[s] in KINDS_VOTING)
     speakers = sorted(s for s in fits if kinds[s] in KINDS_GATING)
     deltas = None
@@ -647,6 +660,31 @@ def ear_consensus(profile: Profile, st: CorrectionSettings, own_fits: dict[str, 
     own = order.index(profile.slug) if profile.slug in order else None
     return consensus_references(splits, st, key, own, None if own is None else {e: own_fits[e].grid for e in EARS},
                                 anchor)
+
+
+def standalone_reference(root: Path, st: CorrectionSettings, on_fit: Callable[[], None] | None = None,
+                         fit_settings: CorrectionSettings | None = None):
+    """A consensus or speaker reference that no profile uses (`compare -r`),
+    with `st` as its settings, and its anchor at threshold (else None). At
+    threshold it's drawn less the anchor's curve, as each member's L*: with no
+    profile of its own, nothing adds a δ back."""
+    anchor, gap = None, None
+    if st.threshold_fit:
+        if st.speakers:
+            raise ValueError("A speaker reference has no threshold version yet, so it can't be used with "
+                             "--threshold-fit.")
+        from flatiron.fit.gap import listener_gap
+        from flatiron.fit.reference import Anchor
+
+        gap = listener_gap(root, on_fit)
+        if gap is None:
+            raise ValueError(NO_GAP)
+        anchor = Anchor.of(gap, "")
+    if st.consensus:
+        splits, key, _ = split_consensuses(root, consensus_profiles(root, st.consensus), st, on_fit, gap=gap,
+                                           fit_settings=fit_settings)
+        return consensus_references(splits, st, key, anchor=anchor), anchor
+    return speaker_references(speaker_profiles(root, st.speakers), st, on_fit, fit_settings), anchor
 
 
 def pinned_fits(profile: Profile, fits: dict[str, ProbitFit], force: bool = False) -> dict[str, ProbitFit]:
@@ -722,7 +760,8 @@ def fit_profile(profile: Profile, settings: CorrectionSettings = CorrectionSetti
 
         anchor = Anchor.of(gap, profile.slug)
     consensus = (ear_consensus(profile, settings, fits, keys, on_fit, anchor, gap) if settings.consensus else
-                 ear_speakers(profile, settings, on_fit, anchor) if settings.speakers else None)
+                 speaker_references(speaker_members(profile, settings), settings, on_fit) if settings.speakers
+                 else None)
     corr = correct(fits, settings, fixed, consensus, anchor)
     return ProfileFit(corr, fits, sessions, {e: f.groups for e, f in fits.items()},
                       [p.read()["label"] for p in pooled_profiles(profile)], gap, notes)

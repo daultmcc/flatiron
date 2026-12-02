@@ -196,6 +196,11 @@ def test_comparisons_cross_listeners_and_consensus_does_not(data, capsys, tmp_pa
     assert main(["compare", "default/A", "bob/A"]) == 0
     out = capsys.readouterr().out
     assert "Comparing default/A, bob/A" in out
+    # compare draws one listener's consensus beside any profiles; a bare name is the named listener's.
+    assert main(["compare", "default/A", "bob/A", "-H", "-r", "consensus:bob/A,C"]) == 0
+    assert "Drawn beside them: consensus of A, C" in capsys.readouterr().out
+    assert main(["compare", "default/A", "bob/A", "-H", "-r", "consensus:bob/A,default/A"]) == 1
+    assert "one listener" in capsys.readouterr().out
     # A consensus is about one listener's ears.
     assert main(["config", "bob/C", "-r", "consensus:default/A"]) == 1
     assert "same listener" in capsys.readouterr().out

@@ -612,15 +612,32 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     # References drawn beside the curves; the threshold fit needs a gap, which there isn't.
     (tmp_path / "mine.csv").write_text("freq_hz,db\n1000,0\n10000,6\n")
     capsys.readouterr()
-    assert main(["compare", "One", "Two", "-H", "-r", f"diffuse, free,{tmp_path / 'mine.csv'}"]) == 0
-    assert "Drawn beside them: diffuse field, 60 phon, free field, 60 phon, mine" in capsys.readouterr().out
+    assert main(["compare", "One", "Two", "-H", "-r", "diffuse", "-r", "free", "-r", str(tmp_path / "mine.csv")]) == 0
+    assert "Drawn beside them: diffuse field, 60 phon; free field, 60 phon; mine" in capsys.readouterr().out
     page = (tmp_path / "flatiron" / "cache" / "comparison.html").read_text()
-    assert "Dotted: diffuse field, 60 phon, free field, 60 phon, mine" in page
-    for bad in ("none", "consensus:One,Two", str(tmp_path / "nope.csv")):
+    assert "Dotted: diffuse field, 60 phon; free field, 60 phon; mine" in page
+    for bad in ("none", "diffuse,free", "consensus:Two,Nope", "consensus:", "speaker:Two", str(tmp_path / "nope.csv")):
         assert main(["compare", "One", "Two", "-H", "-r", bad]) == 1
     capsys.readouterr()
     assert main(["compare", "One", "Two", "-H", "--threshold-fit"]) == 1
     assert "150 threshold trials" in capsys.readouterr().out
+    assert main(["compare", "One", "Two", "-H", "--phon", "80", "-r", "diffuse"]) == 0
+    assert "diffuse field, 80 phon" in capsys.readouterr().out
+    # A consensus, of profiles compared or not, with the tuning flags for this run only.
+    assert main(["compare", "One", "Two", "-H", "--coupling", "2", "-r", "diffuse"]) == 1
+    assert "only apply with a consensus reference" in capsys.readouterr().out
+    kept = lambda out: next(x for x in out.splitlines() if "Kept share" in x).split(": ", 2)[2]
+    assert main(["compare", "One", "Two", "-H", "-r", "consensus:Two,Three", "-r", "consensus:One,Two,Three"]) == 0
+    out = capsys.readouterr().out
+    assert "Drawn beside them: consensus of Two, Three; consensus of One, Two, Three" in out
+    assert "consensus of Two, Three: Warning: with two headphones" in out
+    page = (tmp_path / "flatiron" / "cache" / "comparison.html").read_text()
+    assert "consensus of Two, Three: Kept share of narrow features: L " in page
+    assert main(["compare", "One", "Two", "-H", "-r", "consensus:Two,Three", "--coupling", "3"]) == 0
+    loose = capsys.readouterr().out
+    main(["compare", "One", "Two", "-H", "-r", "consensus:Two,Three"])
+    assert kept(loose) != kept(capsys.readouterr().out)
+    assert "settings" not in one.read() and "settings" not in two.read()  # nothing saved
 
     csv = tmp_path / "out.csv"
     assert main(["report", "One", "--csv", str(csv)]) == 0
@@ -640,23 +657,23 @@ def test_compare_csv_and_consensus_cli(three_profiles, tmp_path, monkeypatch, ca
     assert "weighted mean" in out
     assert current_fit(one).correction.ears["L"].consensus.G is None  # it isn't a member
     entries = list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))
-    assert len(entries) == 2  # one per ear
+    assert len(entries) == 4  # one per ear, for the two consensuses compare drew: config's shares one
 
     # The same list from another profile shares the entries; another list doesn't.
     assert main(["config", "Three", "-r", "consensus:Three,Two"]) == 0
     assert current_fit(three).correction.ears["L"].consensus.G is not None  # listed, so it's a member
-    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 2
+    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 4
     assert main(["config", "Three", "-r", "consensus:Two"]) == 0
     assert "single headphone" in capsys.readouterr().out
     current_fit(three)
-    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 4
+    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 6
 
     # Neither the width nor how much of the narrow part is kept is part of the cached entry.
     k_before = current_fit(one).correction.ears["L"].consensus.share.k
     assert main(["config", "One", "-w", "0.5", "--coupling", "2", "--consensus-prior", "1.5"]) == 0
     k_after = current_fit(one).correction.ears["L"].consensus.share.k
     assert not np.allclose(k_before, k_after)
-    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 4
+    assert len(list(consensus_dir(tmp_path / "flatiron" / "listeners" / "default").glob("*.npz"))) == 6
     assert main(["config", "One", "--speaker-colouration", "0.5"]) == 1  # no speaker listed
     assert main(["config", "One", "--reset", "width,coupling,consensus-prior"]) == 0
 

@@ -155,6 +155,13 @@ def test_from_sessions(tmp_path, monkeypatch):
     assert centre(b3.m - b0.m) == pytest.approx(centre(want), abs=0.3)
     e0, e3 = (consensus_references(sp, st, "", anchor=Anchor.of(g, "hp"))["L"] for sp, g in zip((s0, s3), gaps))
     assert centre(e3.m - e0.m) == pytest.approx(np.zeros(e0.m.size), abs=0.3)
+    # compare -r draws the same consensus as the report does, at threshold.
+    from flatiron.fit.run import standalone_reference
+
+    set_profile_settings(prof, st)
+    ec = current_fit(prof).correction.ears["L"]
+    refs, a = standalone_reference(root, st)
+    assert centre(refs["L"].on(ec.grid) - a.curve(ec.grid)) == pytest.approx(centre(ec.E), abs=1e-6)
 
 
 def test_anchored_references_follow_the_gap():
