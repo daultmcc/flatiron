@@ -82,7 +82,6 @@ def test_export_cli(tmp_path, monkeypatch, capsys):
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.chdir(tmp_path)
     prof = Profile.open("HD 600")
     assert main(["export", "-t", "apo"]) == 1  # the only profile, but no trials to fit yet
@@ -200,7 +199,6 @@ def test_export_preamp_override(tmp_path, monkeypatch, capsys):
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.chdir(tmp_path)
     Profile.open("HD 600")
     use_fit(monkeypatch, fit_entry([(6150, -4.2, 6.5), (9000, 3, 4)], [(7020, -3.1, 8.0)], -3.5))
@@ -235,12 +233,31 @@ def test_tincan_preset_matches_the_plan():
     assert tincan.slug("  Sundara: Flatiron 1a2b ") == "sundara-flatiron-1a2b"
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_tincan_folders_follow_tincan(platform, monkeypatch):
+    """TinCan's own rule: the XDG variables if set, else the platform's default."""
+    from pathlib import Path
+
+    from flatiron.export import tincan
+
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setenv("XDG_DATA_HOME", "/d")
+    monkeypatch.setenv("XDG_STATE_HOME", "/s")
+    assert tincan.presets_dir() == Path("/d/tincan/presets")
+    assert tincan.state_file() == Path("/s/tincan/state.toml")
+    monkeypatch.delenv("XDG_DATA_HOME")
+    monkeypatch.delenv("XDG_STATE_HOME")
+    data, state = ((".local/share", ".local/state") if platform == "linux"
+                   else ("Library/Application Support",) * 2)
+    assert tincan.contours_dir() == Path.home() / data / "tincan/contours"
+    assert tincan.state_file() == Path.home() / state / "tincan/state.toml"
+
+
 def test_tincan_export_cli(tmp_path, monkeypatch, capsys):
     from flatiron.cli import main
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.chdir(tmp_path)
     Profile.open("HD 600")
     use_fit(monkeypatch, fit_entry([(6150, -4.2, 6.5)], [(7020, -3.1, 8.0)]))
@@ -327,7 +344,6 @@ def test_contour_export_cli(tmp_path, monkeypatch, capsys):
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.chdir(tmp_path)
     Profile.open("HD 600")
     monkeypatch.setattr(cli, "_current", lambda prof: _contour_fit(1.2))

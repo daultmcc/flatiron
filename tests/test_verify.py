@@ -102,7 +102,6 @@ def test_commands_that_need_a_fit_need_trials(tmp_path, monkeypatch, capsys):
     from flatiron.cli import main
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     Profile.open("HD 600")
     for cmd in (["verify", "-n"], ["audition", "-n"], ["report"], ["export", "-t", "apo"],
                 ["config", "--checkpoint"]):

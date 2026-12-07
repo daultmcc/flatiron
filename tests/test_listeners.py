@@ -11,7 +11,6 @@ from flatiron.cli import main
 @pytest.fixture
 def data(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.delenv("FLATIRON_LISTENER", raising=False)
     return tmp_path / "flatiron"
 

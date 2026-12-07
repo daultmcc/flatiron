@@ -395,7 +395,6 @@ def test_config_and_report_cli(tmp_path, monkeypatch, capsys):
     from flatiron.sim.profile import simulate_profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     prof = Profile.open("Sim")
     simulate_profile(prof, {e: design_example(e) for e in "LR"}, sessions=2, trials_per_ear=80, seed=2,
                      config=SchedulerConfig(min_trials_noise_fit=10_000))
@@ -566,7 +565,6 @@ def test_config_method_and_pool_cli(tmp_path, monkeypatch, capsys):
     from flatiron.sim.profile import simulate_profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     a, b = Profile.open("Noise"), Profile.open("Tone")
     for p, seed in ((a, 3), (b, 4)):
         simulate_profile(p, {e: design_example(e) for e in "LR"}, sessions=1, trials_per_ear=60, seed=seed,
@@ -785,7 +783,6 @@ def _two_profiles(tmp_path, monkeypatch, trials=(220, 60)):
     from flatiron.sim.profile import simulate_profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     a, b = Profile.open("A"), Profile.open("B")
     for p, seed, n in ((a, 3, trials[0]), (b, 4, trials[1])):
         simulate_profile(p, {e: design_example(e) for e in "LR"}, sessions=1, trials_per_ear=n, seed=seed,

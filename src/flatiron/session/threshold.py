@@ -23,6 +23,7 @@ prepare(), answer(), undo_last() and so on.
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 from dataclasses import asdict, dataclass, field
 
@@ -96,16 +97,33 @@ class PreparedThreshold:
     estimate_sd: float = 0.0
 
 
-def system_volume() -> str | None:
-    """The default sink's volume as `wpctl` reports it (Linux, PipeWire), or None."""
-    if shutil.which("wpctl") is None:
+def _run(*cmd) -> str | None:
+    if shutil.which(cmd[0]) is None:
         return None
     try:
-        out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True,
-                             text=True, timeout=2)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def mac_volume(settings: str | None) -> str | None:
+    """`get volume settings` ("output volume:31, ..., output muted:false") in
+    wpctl's form ("Volume: 0.31", " [MUTED]" if muted). None when the output
+    device has no volume control ("missing value")."""
+    fields = dict(f.strip().split(":", 1) for f in (settings or "").split(",") if ":" in f)
+    vol = fields.get("output volume", "")
+    if not vol.isdigit():
+        return None
+    return f"Volume: {int(vol) / 100:.2f}" + (" [MUTED]" if fields.get("output muted") == "true" else "")
+
+
+def system_volume() -> str | None:
+    """The output volume as `wpctl` reports it (Linux, PipeWire's default
+    sink), or the same form from macOS's volume slider; None if neither."""
+    if sys.platform == "darwin":
+        return mac_volume(_run("osascript", "-e", "get volume settings"))
+    return _run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
 
 
 class ThresholdRunner:

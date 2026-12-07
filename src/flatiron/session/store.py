@@ -22,7 +22,7 @@ from flatiron.audio.limiter import DEFAULT_LEVEL_DB
 from flatiron.audio.stimulus import POINT, StimulusSpec, stimulus_key
 from flatiron.model.grid import MEASURE_HI, MEASURE_LO
 from flatiron.model.probit import Trials
-from flatiron.paths import data_dir
+from flatiron import paths
 
 FORMAT_VERSION = 1
 fsync = os.fsync  # the tests swap in a no-op: their files are throwaway
@@ -182,7 +182,7 @@ class ThresholdSession:
     comfort_dbfs: float = DEFAULT_LEVEL_DB  # the listening level (channel check; the start-up run starts below it)
     gap_s: float = 0.3
     seed: int = 0
-    system_volume: str | None = None  # as `wpctl` reported it, when it could
+    system_volume: str | None = None  # as `wpctl` reported it (or macOS, in its form), when it could
     grid: list = field(default_factory=list)
     measured: list | None = None  # the profile's measured range, [lo, hi] Hz: where trials were drawn
     eq_context: dict = field(default_factory=dict)  # an EQ known to have been on, as for trial sessions
@@ -292,7 +292,7 @@ class Listener:
 
     def __init__(self, slug: str, data: Path | None = None):
         self.slug = slug
-        self.data = data or data_dir()
+        self.data = data or paths.data_dir()
         self.root = self.data / "listeners" / slug
 
     @property
@@ -312,7 +312,7 @@ class Listener:
     @classmethod
     def all(cls, data: Path | None = None) -> list["Listener"]:
         migrate(data)
-        base = (data or data_dir()) / "listeners"
+        base = (data or paths.data_dir()) / "listeners"
         if not base.is_dir():
             return []
         return [cls(d.name, data) for d in sorted(base.iterdir()) if d.is_dir() and not d.name.startswith(".")]
@@ -374,7 +374,7 @@ def measured_default(listener_json: Path) -> tuple[float, float]:
 def migrate(data: Path | None = None) -> "Listener | None":
     """Once: the single-listener layout (profiles/ at the top) becomes the
     default listener's. The caches that belong to a listener move with it."""
-    data = data or data_dir()
+    data = data or paths.data_dir()
     old = data / "profiles"
     if not old.is_dir():
         return None

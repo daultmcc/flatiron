@@ -576,7 +576,6 @@ def three_profiles(tmp_path, monkeypatch):
     from flatiron.sim.profile import simulate_profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     out = []
     for n, name in enumerate(("One", "Two", "Three")):
         p = Profile.open(name)
@@ -793,7 +792,6 @@ def test_profile_kinds(tmp_path, monkeypatch, capsys):
     from flatiron.session.store import Profile
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     assert main(["profiles", "new", "Etude", "--kind", "iem"]) == 0
     assert main(["profiles", "new", "Etude"]) == 1
     p = Profile("etude")

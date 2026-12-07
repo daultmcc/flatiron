@@ -3,7 +3,8 @@
 TinCan (a PipeWire EQ) makes a sink named "tincan" the default sink while it
 runs, writes its state to $XDG_STATE_HOME/tincan/state.toml on every change to
 its loaded presets or global settings, and keeps its presets as TOML files in
-$XDG_DATA_HOME/tincan/presets. Flatiron plays to the default sink, so when
+$XDG_DATA_HOME/tincan/presets (on macOS, both in ~/Library/Application
+Support/tincan unless those variables are set). Flatiron plays to the default sink, so when
 that's TinCan, what TinCan applies is the active presets of the list being
 heard (unless it's in pass-through), then its preamp, at the sink's sample
 rate. All of it is read here, so each burst's gain can be recorded as a known
@@ -13,7 +14,6 @@ Not visible from outside: a preset's unsaved edits in an open edit window
 (TinCan plays those, not the file).
 """
 
-import os
 import shutil
 import subprocess
 import tomllib
@@ -24,7 +24,7 @@ import numpy as np
 
 from flatiron.audio.biquad import peaking_coeffs, shelf_coeffs, sos_response_db
 from flatiron.audio.stimulus import spectrum_offsets_oct
-from flatiron.export.tincan import presets_dir
+from flatiron.export.tincan import presets_dir, state_file
 
 SINK = "tincan"
 # Devices that play to the default sink (a named hardware device bypasses TinCan).
@@ -33,11 +33,6 @@ DEFAULT_DEVICES = ("default", "pipewire", "pulse", "sysdefault")
 MIN_FREQ, MAX_FREQ, MAX_FREQ_FRACTION = 20.0, 20_000.0, 0.45
 ANALYSIS_POINTS = 480
 SHELVES = {"low_shelf": "LS", "high_shelf": "HS"}
-
-
-def state_file() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
-    return Path(base) / "tincan" / "state.toml"
 
 
 @dataclass(frozen=True, eq=False)

@@ -211,7 +211,6 @@ def test_cli_profiles_and_session_delete(tmp_path, monkeypatch, capsys):
     from flatiron.cli import main
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    monkeypatch.setattr("sys.platform", "linux")
     prof = Profile.open("HD 600")
     assert prof.dir.is_relative_to(tmp_path)
     r = TrialRunner(prof, config=FAST_CFG, seed=0)

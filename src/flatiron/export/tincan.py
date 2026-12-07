@@ -11,6 +11,7 @@ TinCan draws under the active presets' combined response.
 
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -26,8 +27,20 @@ TYPE = {"PK": "bell", "LS": "low_shelf", "HS": "high_shelf"}
 F_RANGE, GAIN_RANGE, Q_RANGE = (20.0, 20_000.0), (-24.0, 24.0), (0.1, 40.0)
 
 
+def _home(var: str, linux: str) -> Path:
+    """TinCan's rule for its folders: the XDG variable if it's set, else
+    ~/Library/Application Support on macOS or the XDG default elsewhere."""
+    if v := os.environ.get(var):
+        return Path(v)
+    return Path.home() / ("Library/Application Support" if sys.platform == "darwin" else linux)
+
+
 def _data_dir() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")) / "tincan"
+    return _home("XDG_DATA_HOME", ".local/share") / "tincan"
+
+
+def state_file() -> Path:
+    return _home("XDG_STATE_HOME", ".local/state") / "tincan" / "state.toml"
 
 
 def presets_dir() -> Path:

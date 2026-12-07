@@ -385,3 +385,14 @@ def test_the_climb_finds_a_cliff_the_extrapolation_misses(tmp_path):
             e += [r.estimate(ear, top)[0] - truth[ear](top) for ear in "LR"]
         err[climb] = float(np.mean(e))  # the extrapolation reads the top too sensitive
     assert err[True] > -4.0 and err[True] > err[False] + 2.0
+
+
+def test_mac_volume_in_wpctl_form():
+    from flatiron.session.threshold import mac_volume
+
+    s = "output volume:31, input volume:71, alert volume:100, output muted:{}"
+    assert mac_volume(s.format("false")) == "Volume: 0.31"
+    assert mac_volume(s.format("true")) == "Volume: 0.31 [MUTED]"
+    assert mac_volume("output volume:missing value, input volume:missing value, alert volume:100, "
+                      "output muted:missing value") is None  # no volume control
+    assert mac_volume(None) is None

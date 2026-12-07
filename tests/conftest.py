@@ -1,7 +1,8 @@
 import os
+from pathlib import Path
 
 # Small matrices: BLAS threading only adds overhead.
-for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
     os.environ.setdefault(v, "1")
 
 
@@ -25,6 +26,21 @@ import pytest  # noqa: E402
 def _no_browser(monkeypatch):
     """report and compare open their HTML unless -H: never in tests."""
     monkeypatch.setattr("webbrowser.open", lambda *_: None)
+
+
+@pytest.fixture(autouse=True)
+def _private_dirs(tmp_path_factory):
+    """No test touches the real data folder or TinCan's: XDG_DATA_HOME and
+    XDG_STATE_HOME point at a folder of the test's own, and the data folder
+    follows XDG_DATA_HOME on every platform (on macOS it normally ignores it).
+    A test can set XDG_DATA_HOME itself to put the data where it wants. A
+    MonkeyPatch of its own, so a test's monkeypatch.undo() leaves it in place."""
+    base = tmp_path_factory.mktemp("home")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("XDG_DATA_HOME", str(base / "data"))
+        mp.setenv("XDG_STATE_HOME", str(base / "state"))
+        mp.setattr("flatiron.paths.data_dir", lambda: Path(os.environ.get("XDG_DATA_HOME", base / "data")) / "flatiron")
+        yield
 
 
 @pytest.fixture
